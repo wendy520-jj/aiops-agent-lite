@@ -1,0 +1,20 @@
+Day 1 | aiops-agent-lite v0.1.0 | 2026-12-16
+Windows, Python 3.13.4, FastAPI 0.168.1, Uvicorn 0.57.0
+Starlette 1.10.0, httpx2 2.18.1, pytest 8.4.2
+
+The first test run passed with a Starlette deprecation warning for httpx.
+After switching the test dependency to httpx2, the following checks passed.
+python -B -m pip check
+python -B -m pytest -q -W error -p no:cacheprovider
+Local HTTP checks against Uvicorn on an ephemeral 127.0.0.1 port
+
+No broken requirements found.
+
+..                                                                       [100%]
+2 passed in 0.47s
+GET /health 200 application/json {"status":"ok"}
+POST /health 405 application/json {"detail":"Method Not Allowed"}
+GET /missing 404 application/json {"detail":"Not Found"}
+Docs and OpenAPI OK
+Uvicorn stopped
+Exit code 0
