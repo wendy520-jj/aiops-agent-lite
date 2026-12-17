@@ -1,0 +1,11 @@
+Day 1 | v0.1.2 | 2026-12-17
+The only documented application route is GET /health.
+Previous exercise snapshot is available at tag v0.1.1.
+
+python -B -m pytest -q -W error -p no:cacheprovider
+2 passed in 0.48s
+
+TestClient checks
+GET /health returned 200 with {"status":"ok"}.
+The removed exercise route returned 404.
+OpenAPI paths matched ["/health"].

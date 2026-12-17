@@ -16,11 +16,3 @@ def test_health_rejects_post():
         response = client.post("/health")
 
     assert response.status_code == 405
-
-
-def test_info_returns_service_and_version():
-    with TestClient(app) as client:
-        response = client.get("/info")
-
-    assert response.status_code == 200
-    assert response.json() == {"service": "AI SRE Agent Lite", "version": "0.1.0"}

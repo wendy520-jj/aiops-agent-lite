@@ -30,8 +30,6 @@
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-**练习**　保留原接口，自己新增一个 `GET /info`，返回服务名和版本号。先想一想，如果只把 `health` 函数改名，浏览器需要改地址吗？
-
 ### 从新目录安装
 
 已有虚拟环境时跳过此步。首次安装使用 Python 3.11 或更高版本，本次在 Python 3.13.4 下验证。
@@ -42,7 +40,3 @@ python -m venv .venv
 ```
 
 参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本阶段的运行结果见[验收记录](versions/001-health/verification.txt)。
-
-## Day 1 练习完成 · 查询应用信息
-
-你新增了 `GET /info`。它返回应用标题和版本号。`app.title` 读取创建应用时传入的标题。`"service"` 和 `"version"` 是接口约定的 JSON 键名。对应测试在 [test_health.py](tests/test_health.py) 中，运行结果见[第二版验收记录](versions/002-info/verification.txt)。
