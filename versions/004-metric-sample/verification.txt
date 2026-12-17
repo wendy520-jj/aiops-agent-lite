@@ -1,0 +1,23 @@
+Day 2 | v0.2.0 | 2026-12-17
+Base: 4c47a88 (v0.1.2)
+Python 3.13.4, FastAPI 0.168.1, Pydantic 2.14.4, Uvicorn 0.57.0
+
+From the repository root in PowerShell:
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider tests/test_metrics.py
+27 passed in 0.56s
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider
+29 passed in 0.54s (includes the 27 metric tests)
+
+Local HTTP checks with Uvicorn on an ephemeral loopback port:
+GET /docs, GET /openapi.json, GET /health -> 200
+GET /info -> 404
+GET /metrics/validate -> 405
+POST /metrics/validate using the sample from OpenAPI:
+  orders, error_rate, 0.07, 2026-12-17T10:00:00+08:00 -> 200; time 2026-12-17T02:00:00Z
+  error_rate 7 -> 422; cpu_percent 7 -> 200
+  numeric timestamp 123 or "123", string value "0.07" or extra scenario_id -> 422
+The temporary server was stopped.
+
+Scope: validate and normalize one sample. No storage, detection, or model calls.
+The schema rejects fractional connection counts. A future simulator must emit whole counts.
+No database changes. The previous version is available at v0.1.2.
