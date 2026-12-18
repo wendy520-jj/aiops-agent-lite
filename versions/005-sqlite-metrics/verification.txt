@@ -1,0 +1,29 @@
+Day 3 | v0.3.0 | 2026-12-18
+Base 1b85509 (v0.2.0). Python 3.13.4, SQLite 3.49.1, FastAPI 0.168.1, Pydantic 2.14.4.
+
+From the repository root in PowerShell, using one temporary SQLite file per test:
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider tests/test_storage.py
+15 passed in 0.78s
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider
+44 passed in 0.88s (includes the 15 storage tests)
+
+Local HTTP checks with two sequential Uvicorn processes and one temporary database:
+GET /health and GET /openapi.json -> 200. OpenAPI version 0.3.0.
+POST /metrics/validate -> 200 with a normalized sample.
+POST /metrics with error_rate 7 -> 422. GET /metrics for that series -> 200 [].
+POST /metrics with orders, error_rate 0.07, 2026-12-17T10:00:00+08:00 -> 201.
+POST /metrics with error_rate 0.8 at the same instant in UTC -> 409.
+POST /metrics with observed_at "abc" -> 422.
+After restart, GET /metrics for orders/error_rate returned just 0.07 at 02:00:00Z.
+The time window from 10:00:00+08:00 inclusive to 02:01:00Z exclusive returned that row.
+Both final processes exited with code 0. The first two attempts needed fixes in the
+temporary HTTP harness (method logging and reading the health body before closing).
+
+SQLite PRAGMA integrity_check returned ok. EXPLAIN QUERY PLAN showed a primary-key
+search on service, metric and observed_at. Four concurrent saves produced one insert.
+Separate temporary database drill: a trigger aborted a second INSERT. The first row
+remained unchanged. A backup copied while closed restored the same row after reopening.
+
+v0.2.0 had no database. Startup creates metric_samples if absent in ./aiops-lite.db.
+Stop all writers before copying or restoring this file. See README for recovery steps.
+Scope: sample storage and history only. No detector, simulator, or LLM calls.

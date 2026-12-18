@@ -1,10 +1,21 @@
-from fastapi import FastAPI, Request
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.schemas import MetricSample
+from app import storage
+from app.schemas import MetricQuery, MetricSample
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.2.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    storage.init_db()
+    yield
+
+
+app = FastAPI(title="AI SRE Agent Lite", version="0.3.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -26,3 +37,21 @@ def health():
 def validate_metric(sample: MetricSample) -> MetricSample:
     """校验一条监控样本并统一为 UTC 时间，不保存样本或触发告警。"""
     return sample
+
+
+@app.post(
+    "/metrics",
+    status_code=201,
+    responses={409: {"description": "同一服务和指标在该时刻已有样本"}},
+)
+def create_metric(sample: MetricSample) -> MetricSample:
+    """保存样本。同一服务、指标和采集时间已有记录时返回 409。"""
+    if not storage.save_sample(sample):
+        raise HTTPException(status_code=409, detail="Sample already exists at this time")
+    return sample
+
+
+@app.get("/metrics")
+def get_metrics(query: Annotated[MetricQuery, Query()]) -> list[MetricSample]:
+    """按服务和指标查询历史，时间范围 [start, end)，从早到晚返回。"""
+    return storage.list_samples(query)
