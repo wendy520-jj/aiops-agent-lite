@@ -1,6 +1,6 @@
 # AI SRE Agent Lite
 
-用模拟监控数据演示从发现故障到调查、审批和恢复验证的过程。当前版本 v0.3.0 可以校验单条样本、保存到 SQLite 并查询历史。样本由用户提交，尚未接入定时采集、故障检测或大模型。
+用模拟监控数据学习故障检测、调查、审批和恢复验证。当前版本 v0.4.0 可以手动提交或模拟采样、查询历史、检测连续两次错误率异常或恢复。进度保存在 SQLite 中。尚未接入定时采集、故障事件或大模型。
 
 ## 交付进度
 
@@ -9,8 +9,8 @@
 | 已验证 | 服务响应 | `GET /health` 返回 200 和 `{"status":"ok"}`，只证明当前进程能处理请求 |
 | 已验证 | 监控输入 | 同一个数值 7 作为 CPU 百分数时通过，作为错误率时被拒绝 |
 | 已验证 | SQLite 存取 | 记录有效样本，按服务、指标和时间读回，错误输入不入库 |
-| 下一步 | 模拟监控与检测 | 生成样本，按时间检测连续异常与恢复 |
-| 待开发 | 事件管理 | 连续异常只产生一个活动事件，恢复后能关闭 |
+| 已验证 | 模拟监控与检测 | 同一服务两次高值确认异常，两次低值确认恢复，重启可接续 |
+| 下一步 | 事件管理 | 连续异常只产生一个活动事件，恢复后能关闭 |
 | 待开发 | 任务、Worker 和推理管理 | 追踪执行状态，验证租约、超时、限流和成本记录 |
 | 待开发 | LangGraph 调查、检索、记忆与沙箱 | 追溯证据，拒绝越权工具调用，缺证时明确交接 |
 | 待开发 | 审批、模拟修复和恢复 | 未批准不能执行，重复操作不重复生效，凭后续样本验证恢复 |
@@ -76,11 +76,40 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8000/metrics?service=orders&metric=erro
 
 表 `metric_samples` 的四列均非空。服务名 `service`、指标名 `metric` 和 UTC 采集时间 `observed_at` 是文本，合起来构成主键。数值 `value` 存为 REAL。主键支持按服务、指标和时间范围查找，也让并发插入只有一次能成功。时间精度为微秒，小数秒超过六位会被截断。
 
-### 升级与回退
+## 手动模拟一次异常和恢复
 
-v0.2.0 没有数据库，无旧数据需要迁移。从项目根目录启动会在当前工作目录创建 `aiops-lite.db`。以后从同一目录启动以复用原库。数据库及其辅助文件已被 Git 忽略。不要复用完整版的数据库。
+启动服务后，在第二个 PowerShell 终端执行下面的命令。每次演示用新的服务名，以免已有样本影响结果。此示例会写入 20 条模拟样本及一行检测进度。
 
-备份前用 Ctrl+C 停止服务，确认没有其他进程写库，再把 `aiops-lite.db` 复制到独立的备份目录。启动异常时先保留原库及同名辅助文件，核对工作目录、权限和剩余空间。需要恢复时，在服务关闭的情况下移开故障库及其辅助文件，把已验证的备份复制回原位置，再启动并查询历史。只回退代码时可在独立目录使用标签 `v0.2.0`，它不会读写这份库。重新使用 v0.3.0 后可继续读回原有记录。
+```powershell
+$base = "http://127.0.0.1:8000"
+$service = "demo-$(Get-Date -Format yyyyMMddHHmmssfff)"
+foreach ($scenario in @("orders_error_rate", "orders_error_rate", "normal", "normal")) {
+    $null = Invoke-RestMethod -Method Post -Uri "$base/metrics/simulate?service=$service&scenario=$scenario"
+    $results = Invoke-RestMethod -Method Post -Uri "$base/detections/run?service=$service"
+    $results | Select-Object value, abnormal, streak, transition
+}
+Invoke-RestMethod -Method Post -Uri "$base/detections/run?service=$service"
+```
+
+| 错误率 | 已确认异常 abnormal | 连续命中数 streak | 本次变化 transition |
+| --- | --- | --- | --- |
+| 0.35 | False | 1 | none |
+| 0.35 | True | 0 | confirmed_abnormal |
+| 0.01 | True | 1 | none |
+| 0.01 | False | 0 | confirmed_recovery |
+
+最后一次只检测、没有新样本，HTTP 响应为 `[]`，PowerShell 可能不显示任何行。
+
+- `POST /metrics/simulate` 生成同一时刻的五项指标，全部保存返回 201。任一主键重复则整批回滚，返回 409。服务默认为 `orders`。场景可选 `normal`（默认）、`orders_error_rate`、`database_connections`、`downstream_timeout`。场景名只用于选取模拟数值，不写入样本。
+- `POST /detections/run` 读取指定服务（默认 `orders`）的 `error_rate`，也会处理通过 `POST /metrics` 保存的样本。首次从最早的样本开始，按采集时间升序逐条返回结果。每次最多处理 `limit` 条（默认 100，范围 1～500），可重复调用直到返回空列表。
+- [evaluate](app/monitor.py) 在正常时数连续严格大于 5% 的样本，在异常时数连续严格小于 3% 的样本。命中两次才切换状态。切换时或未命中时计数清零。3% 到 5% 含边界会中断计数，保持原状态。连续指相邻的有效样本，不限制时间间隔。
+- [detect_pending](app/storage.py) 在同一个 SQLite 写事务中读取进度、计算和更新。表 `detection_state` 以服务、指标和规则 ID 为联合主键，只存最后处理的时间、异常状态和连续计数。时间不晚于进度的补录样本可查历史，不重新检测。未来样本等到时间到达再检测。重复调用不会重放上次的结果。
+
+## 升级与回退
+
+1. 停止服务和其他写库进程，备份项目根目录的 `aiops-lite.db`。数据库及辅助文件不进 Git。不要复用完整版的数据库。
+2. 从和 v0.3.0 相同的工作目录启动 v0.4.0。启动时自动补建 `detection_state`，保留 `metric_samples` 及旧样本。首次使用会创建两张表。启动本身不触发检测。
+3. 升级失败时先停服，保留故障库及同名辅助文件，检查目录、权限和磁盘空间。只回退代码可用标签 `v0.3.0` 读取当前库，它会忽略新表。如需还原数据，停写并移开故障库和辅助文件，复制已验证的备份回原位置，重启并查询已知样本。还原备份会丢失备份后的写入。
 
 ## 健康检查
 
@@ -92,7 +121,7 @@ v0.2.0 没有数据库，无旧数据需要迁移。从项目根目录启动会�
 
 ## 自动化测试
 
-[健康检查测试](tests/test_health.py) 覆盖成功响应和方法限制。[监控测试](tests/test_metrics.py) 分别验证数据模型和 HTTP 响应。[存取测试](tests/test_storage.py) 覆盖重开应用、输入校验、并发去重和时间范围。TestClient 在进程内发送请求，无需另开服务器。[测试配置](tests/conftest.py) 为每条用例分配临时数据库，避免使用本地演示数据。
+[健康检查测试](tests/test_health.py) 覆盖成功响应和方法限制。[监控测试](tests/test_metrics.py) 分别验证数据模型和 HTTP 响应。[存取测试](tests/test_storage.py) 覆盖重开应用、输入校验、并发去重和时间范围。[检测测试](tests/test_monitor.py) 覆盖四种模拟场景、整批回滚、阈值边界、跨请求连续计数、服务隔离、未来与迟到样本、分页和并发。TestClient 在进程内发送请求，无需另开服务器。[测试配置](tests/conftest.py) 为每条用例分配临时数据库，避免使用本地演示数据。
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider
@@ -107,4 +136,4 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/005-sqlite-metrics/verification.txt)。
+参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/006-monitoring/verification.txt)。

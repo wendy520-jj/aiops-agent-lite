@@ -6,6 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app import storage
+from app.monitor import Detection, DetectionQuery, SimulationQuery, simulate
 from app.schemas import MetricQuery, MetricSample
 
 
@@ -15,7 +16,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="AI SRE Agent Lite", version="0.4.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -49,6 +50,25 @@ def create_metric(sample: MetricSample) -> MetricSample:
     if not storage.save_sample(sample):
         raise HTTPException(status_code=409, detail="Sample already exists at this time")
     return sample
+
+
+@app.post(
+    "/metrics/simulate",
+    status_code=201,
+    responses={409: {"description": "本次采样时间冲突"}},
+)
+def simulate_metrics(query: Annotated[SimulationQuery, Query()]) -> list[MetricSample]:
+    """手动采集一次并保存五项模拟指标。检测需另行触发。"""
+    samples = simulate(query)
+    if not storage.save_samples(samples):
+        raise HTTPException(status_code=409, detail="No samples saved: timestamp conflict")
+    return samples
+
+
+@app.post("/detections/run")
+def run_detection(query: Annotated[DetectionQuery, Query()]) -> list[Detection]:
+    """按采集时间检测指定服务的新错误率样本。没有新样本时返回空列表。"""
+    return storage.detect_pending(query)
 
 
 @app.get("/metrics")

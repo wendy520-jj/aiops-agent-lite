@@ -1,0 +1,36 @@
+Day 4 | v0.4.0 | 2026-12-19
+Base a5800a6 (v0.3.0). Python 3.13.4, SQLite 3.49.1.
+
+From the repository root in PowerShell, using one temporary SQLite file per test:
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider tests/test_monitor.py --tb=short
+22 passed in 1.05s
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider
+66 passed in 1.70s (includes the 22 monitoring tests)
+
+The future-sample test initially failed because detection advanced past the
+current time. Detection now defers future observations without discarding them.
+Other checks include exact 3% and 5% boundaries, late data, service isolation,
+atomic rollback on duplicate, pagination and four concurrent detection calls.
+
+Local HTTP verification with two sequential Uvicorn processes and one temporary DB:
+Created a database with v0.3.0 and saved a legacy error rate of 0.07. Backed it up
+while closed. Started v0.4.0, checked OpenAPI version and both new POST endpoints.
+GET /metrics returned the original 0.07. First detection for legacy gave streak 1.
+For service demo, each POST /metrics/simulate returned 201 and five samples.
+POST /detections/run returned 200 with the following error rate results:
+
+Process  Scenario           Value  Abnormal  Streak  Transition
+1        orders_error_rate  0.35   false     1       none
+1        no new sample      []
+2        orders_error_rate  0.35   true      0       confirmed_abnormal
+2        normal             0.01   true      1       none
+2        normal             0.01   false     0       confirmed_recovery
+2        no new sample      []
+
+Both processes exited with code 0. SQLite integrity_check returned ok.
+The original metric_samples definition was unchanged and the database contained
+21 samples. Only detection_state was added. v0.3.0 could still read the old and
+new samples and separately read the restored pre-upgrade backup with only 0.07.
+
+Scope: manual simulation and detection of error_rate only. No periodic collector,
+incident creation, investigation or model calls. See README for replay and rollback.
