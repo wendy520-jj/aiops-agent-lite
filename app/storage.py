@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.incidents import Incident, IncidentQuery, init_incidents, record_detection
 from app.monitor import RULES, Detection, DetectionQuery, evaluate
 from app.schemas import MetricQuery, MetricSample
 
@@ -13,6 +14,7 @@ DB_PATH = Path("aiops-lite.db")
 
 def init_db() -> None:
     with closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute(
             """
             CREATE TABLE IF NOT EXISTS metric_samples (
@@ -37,6 +39,7 @@ def init_db() -> None:
             ) WITHOUT ROWID
             """
         )
+        init_incidents(db)
         db.commit()
 
 
@@ -132,6 +135,7 @@ def detect_pending(query: DetectionQuery) -> list[Detection]:
             sample = MetricSample.model_validate(dict(row))
             abnormal, streak, previous_at = states[sample.metric]
             result = evaluate(sample, abnormal, streak, previous_at)
+            record_detection(db, result)
             results.append(result)
             states[sample.metric] = (result.abnormal, result.streak, sample.observed_at)
             latest[sample.metric] = result
@@ -154,3 +158,24 @@ def detect_pending(query: DetectionQuery) -> list[Detection]:
             )
         db.commit()
         return results
+
+
+def list_incidents(query: IncidentQuery) -> list[Incident]:
+    sql = """
+        SELECT * FROM incidents
+        WHERE (:service IS NULL OR service = :service)
+          AND (:metric IS NULL OR metric = :metric)
+          AND (:status IS NULL OR status = :status)
+        ORDER BY last_observed_at DESC, id DESC LIMIT :limit
+    """
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute(sql, query.model_dump()).fetchall()
+    return [Incident.model_validate(dict(row)) for row in rows]
+
+
+def get_incident(incident_id: int) -> Incident | None:
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+    return Incident.model_validate(dict(row)) if row is not None else None

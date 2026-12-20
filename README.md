@@ -1,6 +1,6 @@
 # AI SRE Agent Lite
 
-用模拟监控数据学习故障检测、调查、审批和恢复验证。当前版本 v0.5.0 可以手动提交或模拟采样、查询历史、检测五种指标的异常与恢复。各项进度独立保存在 SQLite 中。尚未接入定时采集、故障事件或大模型。
+用模拟监控数据学习故障检测、调查、审批和恢复验证。当前版本 v0.6.0 可以手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。尚未接入定时采集、调查任务或大模型。
 
 ## 交付进度
 
@@ -10,8 +10,8 @@
 | 已验证 | 监控输入 | 同一个数值 7 作为 CPU 百分数时通过，作为错误率时被拒绝 |
 | 已验证 | SQLite 存取 | 记录有效样本，按服务、指标和时间读回，错误输入不入库 |
 | 已验证 | 模拟监控与检测 | 五项指标可单独或一起检测，进度隔离，重启可接续，长时间断采打断连续计数 |
-| 下一步 | 事件管理 | 连续异常只产生一个活动事件，恢复后能关闭 |
-| 待开发 | 任务、Worker 和推理管理 | 追踪执行状态，验证租约、超时、限流和成本记录 |
+| 已验证 | 事件管理 | 连续异常只产生一个活动事件，恢复后保留历史，复发分配新 ID |
+| 下一步 | 任务、Worker 和推理管理 | 追踪执行状态，验证租约、超时、限流和成本记录 |
 | 待开发 | LangGraph 调查、检索、记忆与沙箱 | 追溯证据，拒绝越权工具调用，缺证时明确交接 |
 | 待开发 | 审批、模拟修复和恢复 | 未批准不能执行，重复操作不重复生效，凭后续样本验证恢复 |
 | 待开发 | 对照评测和最终演示 | 同一批案例比较固定流程和动态调查，保留失败记录和复现步骤 |
@@ -78,7 +78,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8000/metrics?service=orders&metric=erro
 
 ## 手动模拟一次异常和恢复
 
-启动服务后，在第二个 PowerShell 终端执行下面的命令。每次演示用新的服务名，以免已有样本影响结果。此示例会写入 20 条模拟样本及一行检测进度。
+启动服务后，在第二个 PowerShell 终端执行下面的命令。每次演示用新的服务名，以免已有样本影响结果。此示例会写入 20 条模拟样本、一行检测进度和一条最终恢复的事件。
 
 ```powershell
 $base = "http://127.0.0.1:8000"
@@ -136,11 +136,46 @@ foreach ($scenario in @("database_connections", "database_connections", "normal"
 
 每轮返回五条检测结果，示例只显示连接数。两次 92 确认异常，两次 24 确认恢复。此时错误率一直为 1%，不会触发错误率告警。
 
+## 查询故障事件
+
+提交样本后仍需调用 `POST /detections/run`。这个接口继续返回逐条检测结果。每个结果会交给 [record_detection](app/incidents.py)，事件与检测进度在[同一事务](app/storage.py)中提交。一次检测即使包含完整的异常、恢复和复发，也会留下两条事件记录。
+
+| 只读接口 | 行为 |
+| --- | --- |
+| `GET /incidents` | 可选 `service`、`metric`、`status=open` 或 `status=resolved`、`limit`（默认 100，1～500）。省略筛选条件可查全部类型，按最近观测时间和 ID 降序返回 |
+| `GET /incidents/{incident_id}` | 按正整数 ID 查看单条事件。未找到返回 404，参数不合法返回 422 |
+
+SQLite 在 `incidents` 表用三列 `(service, metric, rule_id)` 作为指纹。唯一索引仅约束 `open` 记录，所以同一故障恢复后可以再次发生。不同指标各自跟踪，同一故障影响两个指标时可能产生两条事件。
+
+- `opened_at` 是确认异常的那条样本的采集时间。新事件从第二次连续高值开始，实际故障起点可能更早。
+- `last_observed_at` 是该事件最近处理的样本时间。第一次低值也更新它，事件仍为 `open`。
+- 第二次连续低值确认恢复，状态变为 `resolved`，将本次采集时间写入 `resolved_at`。没有新样本时，已有事件保持原样。
+
+### 复现持续异常、恢复和复发
+
+启动服务后在 PowerShell 运行。每轮都先采样再检测，最后查看事件。完整运行会在本地保存 35 条模拟样本、一行检测进度和两条事件。
+
+```powershell
+$base = "http://127.0.0.1:8000"
+$service = "incident-$(Get-Date -Format yyyyMMddHHmmssfff)"
+$scenarios = @("orders_error_rate") * 3 + @("normal") * 2 + @("orders_error_rate") * 2
+foreach ($scenario in $scenarios) {
+    $null = Invoke-RestMethod -Method Post -Uri "$base/metrics/simulate?service=$service&scenario=$scenario"
+    $result = Invoke-RestMethod -Method Post -Uri "$base/detections/run?service=$service"
+    $result | Select-Object value, transition
+}
+$events = Invoke-RestMethod -Uri "$base/incidents?service=$service"
+$events | Select-Object id, service, metric, status, opened_at, resolved_at
+Invoke-RestMethod -Uri "$base/incidents/$($events[0].id)"
+```
+
+第 2 轮创建事件，第 3、4 轮只更新它，第 5 轮恢复，第 7 轮新建另一条。列表里应有两个不同 ID，最新一条为 `open`，上一条为 `resolved`。
+
 ## 升级与回退
 
 1. 停止服务和其他写库进程，备份项目根目录的 `aiops-lite.db`。数据库及辅助文件不进 Git。不要复用完整版的数据库。
-2. 从原工作目录启动 v0.5.0。v0.4.0 两张表均无需迁移。原有 `error_rate_high_v1` 进度接续，不重算已经检测过的样本。间隔规则从下一条待检测的样本生效。v0.3.0 升级时启动自动补建 `detection_state`。
-3. 如需回退，停服后在原数据目录使用标签 `v0.4.0` 的代码，旧版会忽略其他四项的进度，并沿用旧版不限制采样间隔的规则。如需还原数据，停写并移开故障库和同名辅助文件，复制已验证的备份回原位置，重启并查询已知样本。还原备份会丢失备份后的写入。
+2. 在原工作目录用 v0.6.0 启动。启动事务自动新增 `incidents` 表和活动事件唯一索引，保留 v0.5.0 的两张表和检测进度。每条已确认异常的旧进度接续一条活动事件，沿用最后观测时间，首次确认时间未知，`opened_at` 返回 `null`。重复启动不重复建单。不会重算已处理的样本或补造历史已恢复事件。
+3. 升级失败时先停服，保留现场库及同名辅助文件。需要回退时，将这些文件移到独立目录，用升级前的备份副本和标签 `v0.5.0` 的代码恢复，重启后查询已知样本核对。备份之后的写入只在现场库中。不要让旧版直接在已升级的库中继续检测，它会单独推进检测进度，导致事件状态不一致。
 
 ## 健康检查
 
@@ -167,4 +202,6 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/007-five-metrics/verification.txt)。
+[事件测试](tests/test_incidents.py) 覆盖持续异常、恢复后复发、同批多次变化、跨服务和指标的并发检测、回滚重试、旧库接续与查询校验。
+
+参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/008-incidents/verification.txt)。

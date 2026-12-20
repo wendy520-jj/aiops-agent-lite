@@ -1,11 +1,12 @@
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app import storage
+from app.incidents import Incident, IncidentQuery
 from app.monitor import Detection, DetectionQuery, SimulationQuery, simulate
 from app.schemas import MetricQuery, MetricSample
 
@@ -16,7 +17,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="AI SRE Agent Lite", version="0.6.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -69,6 +70,21 @@ def simulate_metrics(query: Annotated[SimulationQuery, Query()]) -> list[MetricS
 def run_detection(query: Annotated[DetectionQuery, Query()]) -> list[Detection]:
     """按时间检测指定服务的新样本。默认检测错误率，metric=all 检测五项。"""
     return storage.detect_pending(query)
+
+
+@app.get("/incidents")
+def get_incidents(query: Annotated[IncidentQuery, Query()]) -> list[Incident]:
+    """按服务、指标或状态查看故障事件，最近有观测的排在前面。"""
+    return storage.list_incidents(query)
+
+
+@app.get("/incidents/{incident_id}")
+def get_incident(incident_id: Annotated[int, Path(ge=1, le=2**63 - 1)]) -> Incident:
+    """查询一条故障事件，包括已经恢复的历史事件。"""
+    incident = storage.get_incident(incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    return incident
 
 
 @app.get("/metrics")

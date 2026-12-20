@@ -1,0 +1,47 @@
+Day 5 | v0.6.0 | 2026-12-20
+Base 915a4a9 (v0.5.0). Python 3.13.4, SQLite 3.49.1, FastAPI 0.168.1,
+Pydantic 2.14.4. No new dependencies. All checks used temporary databases.
+
+Before implementation the first incident lifecycle test failed because
+GET /incidents returned 404. After implementation the staged source passed:
+
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_incidents.py
+8 passed in 1.12s
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider --tb=short
+92 passed in 3.38s (includes the 8 incident tests)
+The local checkout with study annotations passed the same 92 tests in 3.23s.
+
+The incident tests cover HTTP reads, confirmation, updates, recovery,
+recurrence, same-page transitions, pagination, restart, late and duplicate
+observations, independent services and metrics, the partial unique index,
+old detector state, and rollback/retry on an injected progress write error.
+
+Additional checks outside pytest:
+* Four separate Uvicorn processes on loopback, exit codes 0, 0, 0, 0.
+  v0.5.0 saved high, high, low. v0.6.0 resumed a single active alarm
+  with opened_at=null and streak=1. No old rows replayed. The next low
+  closed it. A separate service then produced these seven observations:
+  0.35 none                []
+  0.35 confirmed_abnormal  [2 open]
+  0.35 none                [2 open]
+  0.01 none                [2 open]
+  0.01 confirmed_recovery  [2 resolved]
+  0.35 none                [2 resolved]
+  0.35 confirmed_abnormal  [3 open, 2 resolved]
+  Restarting v0.6.0 preserved IDs and states. SQLite integrity_check
+  returned ok with 39 samples, 2 detector states, 3 incidents.
+  v0.5.0 reopened a restored copy of the pre-upgrade backup, read the
+  original three samples and confirmed recovery on the next low.
+* An exception injected just after schema creation left no tables in a
+  fresh test database. Initialization then succeeded on retry.
+* 500 shuffled observations across all five metrics, 90 concurrent
+  mixed single/all queries with four threads and a final drain (seed
+  20261220). Exactly 500 unique results and 100 distinct resolved
+  incidents. All confirmation and resolution times matched the input.
+* README seven-step demo with Windows PowerShell against another isolated
+  loopback instance: 35 samples, 1 state, incident 2 open and 1 resolved.
+
+Limits: detection must still be triggered. Incidents are grouped per
+service, metric and rule, so related metrics can create separate incidents.
+No historical replay or invented confirmation times for legacy alarms.
+No task queue or model calls. Use the README backup and rollback procedure.
