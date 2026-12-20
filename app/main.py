@@ -16,7 +16,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="AI SRE Agent Lite", version="0.5.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -67,7 +67,7 @@ def simulate_metrics(query: Annotated[SimulationQuery, Query()]) -> list[MetricS
 
 @app.post("/detections/run")
 def run_detection(query: Annotated[DetectionQuery, Query()]) -> list[Detection]:
-    """按采集时间检测指定服务的新错误率样本。没有新样本时返回空列表。"""
+    """按时间检测指定服务的新样本。默认检测错误率，metric=all 检测五项。"""
     return storage.detect_pending(query)
 
 

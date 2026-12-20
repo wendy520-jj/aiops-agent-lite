@@ -5,7 +5,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.monitor import RULE_ID, Detection, DetectionQuery, evaluate
+from app.monitor import RULES, Detection, DetectionQuery, evaluate
 from app.schemas import MetricQuery, MetricSample
 
 DB_PATH = Path("aiops-lite.db")
@@ -94,39 +94,49 @@ def list_samples(query: MetricQuery) -> list[MetricSample]:
 
 def detect_pending(query: DetectionQuery) -> list[Detection]:
     """同一写事务读取上次进度、判断新样本、保存进度，防止并发重复计数。"""
-    key = (query.service, "error_rate", RULE_ID)
+    metrics = list(RULES) if query.metric == "all" else [query.metric]
     with closing(sqlite3.connect(DB_PATH)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
-        state = db.execute(
-            """
-            SELECT last_observed_at, abnormal, streak FROM detection_state
-            WHERE service = ? AND metric = ? AND rule_id = ?
-            """,
-            key,
-        ).fetchone()
-
-        # 首次检测从最早的样本开始。之后只处理严格晚于上次进度的采样。
-        last_time, abnormal, streak = state or ("", False, 0)
         # 未来时间的样本先保留，避免提前推进检测进度。
         cutoff = _timestamp(datetime.now(UTC))
-        rows = db.execute(
-            """
-            SELECT service, metric, observed_at, value FROM metric_samples
-            WHERE service = ? AND metric = ? AND observed_at > ? AND observed_at <= ?
-            ORDER BY observed_at LIMIT ?
-            """,
-            (query.service, "error_rate", last_time, cutoff, query.limit),
-        ).fetchall()
+        states = {}
+        rows = []
+        for metric in metrics:
+            key = (query.service, metric, RULES[metric].rule_id)
+            state = db.execute(
+                """
+                SELECT last_observed_at, abnormal, streak FROM detection_state
+                WHERE service = ? AND metric = ? AND rule_id = ?
+                """,
+                key,
+            ).fetchone()
+            # 首次检测从最早的样本开始。之后只处理严格晚于上次进度的采样。
+            last_time, abnormal, streak = state or ("", False, 0)
+            previous_at = datetime.fromisoformat(last_time) if last_time else None
+            states[metric] = (bool(abnormal), streak, previous_at)
+            rows.extend(db.execute(
+                """
+                SELECT service, metric, observed_at, value FROM metric_samples
+                WHERE service = ? AND metric = ? AND observed_at > ? AND observed_at <= ?
+                ORDER BY observed_at LIMIT ?
+                """,
+                (query.service, metric, last_time, cutoff, query.limit),
+            ))
 
+        # 每项最多读一页，再合并为一页。同一时刻按指标名排序，未返回的行不推进进度。
+        rows.sort(key=lambda row: (row["observed_at"], row["metric"]))
         results = []
-        for row in rows:
+        latest = {}
+        for row in rows[:query.limit]:
             sample = MetricSample.model_validate(dict(row))
-            result = evaluate(sample, bool(abnormal), streak)
+            abnormal, streak, previous_at = states[sample.metric]
+            result = evaluate(sample, abnormal, streak, previous_at)
             results.append(result)
-            abnormal, streak = result.abnormal, result.streak
+            states[sample.metric] = (result.abnormal, result.streak, sample.observed_at)
+            latest[sample.metric] = result
 
-        if results:
+        for result in latest.values():
             db.execute(
                 """
                 INSERT INTO detection_state
@@ -137,7 +147,10 @@ def detect_pending(query: DetectionQuery) -> list[Detection]:
                     abnormal = excluded.abnormal,
                     streak = excluded.streak
                 """,
-                (*key, rows[-1]["observed_at"], abnormal, streak),
+                (
+                    result.service, result.metric, result.rule_id,
+                    _timestamp(result.observed_at), result.abnormal, result.streak,
+                ),
             )
         db.commit()
         return results

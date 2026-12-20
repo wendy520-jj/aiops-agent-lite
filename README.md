@@ -1,6 +1,6 @@
 # AI SRE Agent Lite
 
-用模拟监控数据学习故障检测、调查、审批和恢复验证。当前版本 v0.4.0 可以手动提交或模拟采样、查询历史、检测连续两次错误率异常或恢复。进度保存在 SQLite 中。尚未接入定时采集、故障事件或大模型。
+用模拟监控数据学习故障检测、调查、审批和恢复验证。当前版本 v0.5.0 可以手动提交或模拟采样、查询历史、检测五种指标的异常与恢复。各项进度独立保存在 SQLite 中。尚未接入定时采集、故障事件或大模型。
 
 ## 交付进度
 
@@ -9,7 +9,7 @@
 | 已验证 | 服务响应 | `GET /health` 返回 200 和 `{"status":"ok"}`，只证明当前进程能处理请求 |
 | 已验证 | 监控输入 | 同一个数值 7 作为 CPU 百分数时通过，作为错误率时被拒绝 |
 | 已验证 | SQLite 存取 | 记录有效样本，按服务、指标和时间读回，错误输入不入库 |
-| 已验证 | 模拟监控与检测 | 同一服务两次高值确认异常，两次低值确认恢复，重启可接续 |
+| 已验证 | 模拟监控与检测 | 五项指标可单独或一起检测，进度隔离，重启可接续，长时间断采打断连续计数 |
 | 下一步 | 事件管理 | 连续异常只产生一个活动事件，恢复后能关闭 |
 | 待开发 | 任务、Worker 和推理管理 | 追踪执行状态，验证租约、超时、限流和成本记录 |
 | 待开发 | LangGraph 调查、检索、记忆与沙箱 | 追溯证据，拒绝越权工具调用，缺证时明确交接 |
@@ -100,16 +100,47 @@ Invoke-RestMethod -Method Post -Uri "$base/detections/run?service=$service"
 
 最后一次只检测、没有新样本，HTTP 响应为 `[]`，PowerShell 可能不显示任何行。
 
-- `POST /metrics/simulate` 生成同一时刻的五项指标，全部保存返回 201。任一主键重复则整批回滚，返回 409。服务默认为 `orders`。场景可选 `normal`（默认）、`orders_error_rate`、`database_connections`、`downstream_timeout`。场景名只用于选取模拟数值，不写入样本。
-- `POST /detections/run` 读取指定服务（默认 `orders`）的 `error_rate`，也会处理通过 `POST /metrics` 保存的样本。首次从最早的样本开始，按采集时间升序逐条返回结果。每次最多处理 `limit` 条（默认 100，范围 1～500），可重复调用直到返回空列表。
-- [evaluate](app/monitor.py) 在正常时数连续严格大于 5% 的样本，在异常时数连续严格小于 3% 的样本。命中两次才切换状态。切换时或未命中时计数清零。3% 到 5% 含边界会中断计数，保持原状态。连续指相邻的有效样本，不限制时间间隔。
-- [detect_pending](app/storage.py) 在同一个 SQLite 写事务中读取进度、计算和更新。表 `detection_state` 以服务、指标和规则 ID 为联合主键，只存最后处理的时间、异常状态和连续计数。时间不晚于进度的补录样本可查历史，不重新检测。未来样本等到时间到达再检测。重复调用不会重放上次的结果。
+## 检测五种指标
+
+`POST /metrics/simulate` 每次生成同一时刻的五项指标，全部保存返回 201。任一主键重复则整批回滚，返回 409。默认服务为 `orders`，默认场景为 `normal`。场景名只用于生成数值，不写入样本。检测器也处理通过 `POST /metrics` 单独写入的指标。
+
+| 指标 | 确认异常 | 确认恢复 | 正常模拟值 | 可触发的场景及观测值 |
+| --- | ---: | ---: | ---: | --- |
+| `error_rate` | > 5% | < 3% | 1% | `orders_error_rate` 35%，`downstream_timeout` 18% |
+| `cpu_percent` | > 85% | < 70% | 35% | `cpu_pressure` 95% |
+| `memory_percent` | > 90% | < 75% | 58% | `memory_pressure` 96% |
+| `latency_ms` | > 500 ms | < 300 ms | 90 ms | `downstream_timeout` 1500 ms |
+| `db_connections` | > 80 | < 60 | 24 | `database_connections` 92 |
+
+这些是 [RULES](app/monitor.py) 中的演示阈值。延迟阈值将 1500 ms 的超时与其他场景的 90、260、420 ms 区分开。实际部署需要根据服务基线、容量和采样周期重新校准。
+
+- `POST /detections/run?service=orders` 沿用旧接口，默认只检测错误率。加 `&metric=db_connections` 可单独检查数据库连接数。加 `&metric=all` 则一起检测五项。`all` 限检测接口使用。
+- 每项独立计数。连续两次严格超过高阈值才确认异常，连续两次严格低于低阈值才确认恢复。等于阈值或在两阈值之间会清零计数，已确认状态不变。
+- 同一服务、指标、规则的相邻采集时间相隔 **超过 5 分钟** 时，清零之前的计数，从当前样本重新判断。刚好 5 分钟可接续。无新样本时不更新进度，故障不会因断采自动恢复。
+- [detect_pending](app/storage.py) 在同一写事务内读进度、处理样本并更新 `detection_state`。单项和全量请求共享进度。每次按采集时间升序返回，时间相同按指标名升序。全局 `limit` 默认 100，范围 1～500，只有本次返回的样本推进各项进度。可重复调用直到返回 `[]`。
+- 首次检测会读取已有历史样本。以后，时间不晚于本项进度的补录样本只留作历史查询，未来样本等到时间到达后再检测。查询历史不会改变进度。
+
+### 复现数据库连接数告警
+
+先启动服务，在另一个 PowerShell 终端运行下列命令。两次采样请在 5 分钟内完成。
+
+```powershell
+$base = "http://127.0.0.1:8000"
+$service = "db-demo-$(Get-Date -Format yyyyMMddHHmmssfff)"
+foreach ($scenario in @("database_connections", "database_connections", "normal", "normal")) {
+    $null = Invoke-RestMethod -Method Post -Uri "$base/metrics/simulate?service=$service&scenario=$scenario"
+    $results = Invoke-RestMethod -Method Post -Uri "$base/detections/run?service=$service&metric=all"
+    $results | Where-Object metric -eq "db_connections" | Select-Object metric, value, abnormal, streak, transition
+}
+```
+
+每轮返回五条检测结果，示例只显示连接数。两次 92 确认异常，两次 24 确认恢复。此时错误率一直为 1%，不会触发错误率告警。
 
 ## 升级与回退
 
 1. 停止服务和其他写库进程，备份项目根目录的 `aiops-lite.db`。数据库及辅助文件不进 Git。不要复用完整版的数据库。
-2. 从和 v0.3.0 相同的工作目录启动 v0.4.0。启动时自动补建 `detection_state`，保留 `metric_samples` 及旧样本。首次使用会创建两张表。启动本身不触发检测。
-3. 升级失败时先停服，保留故障库及同名辅助文件，检查目录、权限和磁盘空间。只回退代码可用标签 `v0.3.0` 读取当前库，它会忽略新表。如需还原数据，停写并移开故障库和辅助文件，复制已验证的备份回原位置，重启并查询已知样本。还原备份会丢失备份后的写入。
+2. 从原工作目录启动 v0.5.0。v0.4.0 两张表均无需迁移。原有 `error_rate_high_v1` 进度接续，不重算已经检测过的样本。间隔规则从下一条待检测的样本生效。v0.3.0 升级时启动自动补建 `detection_state`。
+3. 如需回退，停服后在原数据目录使用标签 `v0.4.0` 的代码，旧版会忽略其他四项的进度，并沿用旧版不限制采样间隔的规则。如需还原数据，停写并移开故障库和同名辅助文件，复制已验证的备份回原位置，重启并查询已知样本。还原备份会丢失备份后的写入。
 
 ## 健康检查
 
@@ -136,4 +167,4 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
-参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/006-monitoring/verification.txt)。
+参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/007-five-metrics/verification.txt)。

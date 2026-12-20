@@ -25,15 +25,18 @@ def parse_utc(value: object, field: str) -> datetime:
         raise ValueError(f"{field} is out of range in UTC") from exc
 
 
+MetricName = Literal[
+    "error_rate", "cpu_percent", "memory_percent", "latency_ms", "db_connections"
+]
+
+
 class MetricSeries(BaseModel):
     """同一个服务的同一种指标构成一条时间序列。"""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     service: str = Field(min_length=1, max_length=50, examples=["orders"])
-    metric: Literal[
-        "error_rate", "cpu_percent", "memory_percent", "latency_ms", "db_connections"
-    ] = Field(examples=["error_rate"])
+    metric: MetricName = Field(examples=["error_rate"])
 
 
 class MetricSample(MetricSeries):

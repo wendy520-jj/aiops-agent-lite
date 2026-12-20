@@ -10,10 +10,10 @@ from app.monitor import DetectionQuery, SimulationQuery, evaluate, simulate
 from app.schemas import MetricQuery, MetricSample
 
 
-def point(second, value, service="orders"):
+def point(second, value, service="orders", metric="error_rate"):
     return MetricSample(
         service=service,
-        metric="error_rate",
+        metric=metric,
         value=value,
         observed_at=datetime(2020, 1, 1, tzinfo=UTC) + timedelta(seconds=second),
     )
@@ -170,6 +170,8 @@ def test_concurrent_detection_does_not_count_the_same_samples_twice():
         "/metrics/simulate?scenario=unknown",
         "/metrics/simulate?service=%20",
         "/detections/run?scenario=downstream_timeout",
+        "/detections/run?metric=unknown",
+        "/detections/run?metric=",
         "/detections/run?limit=0",
         "/detections/run?limit=501",
     ],
@@ -179,3 +181,126 @@ def test_invalid_requests_do_not_write_or_advance_detection(path):
         assert storage.save_sample(point(0, 0.06))
         assert client.post(path).status_code == 422
         assert len(client.post("/detections/run").json()) == 1
+
+
+@pytest.mark.parametrize(
+    "metric, high, low, peak, normal",
+    [
+        ("error_rate", 0.05, 0.03, 0.35, 0.01),
+        ("cpu_percent", 85, 70, 95, 35),
+        ("memory_percent", 90, 75, 96, 58),
+        ("latency_ms", 500, 300, 1500, 90),
+        ("db_connections", 80, 60, 92, 24),
+    ],
+)
+def test_each_metric_has_strict_boundaries_and_its_own_rule(
+    metric, high, low, peak, normal
+):
+    values = [peak, high, peak, peak, normal, low, normal, normal]
+    with TestClient(app) as client:
+        for second, value in enumerate(values):
+            body = point(second, value, metric=metric).model_dump(mode="json")
+            assert client.post("/metrics", json=body).status_code == 201
+        response = client.post("/detections/run", params={"metric": metric})
+        assert response.status_code == 200
+        rows = response.json()
+        assert {r["rule_id"] for r in rows} == {f"{metric}_high_v1"}
+        assert [r["streak"] for r in rows] == [1, 0, 1, 0, 1, 0, 1, 0]
+        assert [r["abnormal"] for r in rows] == [False] * 3 + [True] * 4 + [False]
+        assert [r["transition"] for r in rows if r["transition"] != "none"] == [
+            "confirmed_abnormal", "confirmed_recovery"
+        ]
+
+
+def test_gap_resets_counts_without_clearing_an_active_alarm():
+    storage.init_db()
+    query = DetectionQuery()
+    assert storage.save_sample(point(0, 0.07))
+    assert storage.detect_pending(query)[0].streak == 1
+    assert storage.save_samples(
+        [
+            point(301, 0.07), point(601, 0.07), point(602, 0.01),
+            point(903, 0.01), point(904, 0.01),
+        ]
+    )
+    results = storage.detect_pending(query)
+    assert [r.streak for r in results] == [1, 0, 1, 1, 0]
+    assert [r.abnormal for r in results] == [False, True, True, True, False]
+
+
+@pytest.mark.parametrize(
+    "scenario, high_metrics",
+    [
+        ("normal", set()),
+        ("orders_error_rate", {"error_rate"}),
+        ("database_connections", {"db_connections"}),
+        ("downstream_timeout", {"latency_ms", "error_rate"}),
+        ("cpu_pressure", {"cpu_percent"}),
+        ("memory_pressure", {"memory_percent"}),
+    ],
+)
+def test_all_metrics_detect_only_the_observed_high_values(scenario, high_metrics):
+    with TestClient(app) as client:
+        response = client.post("/metrics/simulate", params={"scenario": scenario})
+        assert response.status_code == 201
+        rows = client.post("/detections/run?metric=all").json()
+        assert len(rows) == 5
+        assert {r["metric"] for r in rows if r["streak"]} == high_metrics
+        assert all(not r["abnormal"] and "scenario" not in r for r in rows)
+
+
+def test_all_is_a_selector_not_a_sample_metric():
+    with TestClient(app) as client:
+        body = point(0, 0.07).model_dump(mode="json") | {"metric": "all"}
+        assert client.post("/metrics", json=body).status_code == 422
+        assert client.get("/metrics?service=orders&metric=all").status_code == 422
+        assert client.post("/detections/run?metric=all").json() == []
+
+
+def test_single_and_all_share_progress_with_a_global_page_limit():
+    metrics = ["latency_ms", "memory_percent", "db_connections", "error_rate", "cpu_percent"]
+    samples = [point(t, 0, metric=m) for t in (2, 1) for m in metrics]
+    with TestClient(app) as client:
+        assert storage.save_samples(samples)
+        first = client.post("/detections/run?limit=1").json()
+        assert [r["metric"] for r in first] == ["error_rate"]
+        pages = [client.post("/detections/run?metric=all&limit=2").json() for _ in range(6)]
+        assert [len(page) for page in pages] == [2, 2, 2, 2, 1, 0]
+        actual = [(r["observed_at"], r["metric"]) for page in pages for r in page]
+        expected = sorted((s.model_dump(mode="json")["observed_at"], s.metric) for s in samples)
+        expected.remove((first[0]["observed_at"], "error_rate"))
+        assert actual == expected
+        assert client.post("/detections/run").json() == []
+
+
+def test_interleaved_metrics_have_independent_clocks_across_restarts():
+    with TestClient(app) as client:
+        assert storage.save_samples([
+            point(0, 95, metric="cpu_percent"),
+            point(300, 0.07),
+            point(300, 95, "billing", "cpu_percent"),
+        ])
+        assert len(client.post("/detections/run?metric=all").json()) == 2
+    with TestClient(app) as client:
+        assert storage.save_samples([point(301, 95, metric="cpu_percent"), point(301, 0.08)])
+        rows = client.post("/detections/run?metric=all").json()
+        assert [(r["metric"], r["abnormal"], r["streak"]) for r in rows] == [
+            ("cpu_percent", False, 1), ("error_rate", True, 0)
+        ]
+        other = client.post("/detections/run?service=billing&metric=cpu_percent").json()
+        assert other[0]["streak"] == 1
+
+
+def test_concurrent_single_and_all_advance_each_sample_once():
+    storage.init_db()
+    assert storage.save_samples(
+        [point(t, 0.1) for t in (0, 1)] + [point(t, 95, metric="cpu_percent") for t in (0, 1)]
+    )
+    queries = [DetectionQuery(metric=m) for m in ("all", "cpu_percent", "all", "error_rate")]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        batches = list(pool.map(storage.detect_pending, queries))
+    results = [r for batch in batches for r in batch]
+    assert len(results) == len({(r.metric, r.observed_at) for r in results}) == 4
+    assert sorted(r.metric for r in results if r.transition == "confirmed_abnormal") == [
+        "cpu_percent", "error_rate"
+    ]

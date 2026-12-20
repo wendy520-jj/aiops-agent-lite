@@ -1,0 +1,44 @@
+Day 4 extension | v0.5.0 | 2026-12-20
+Base 3b8fbab (v0.4.0). Python 3.13.4, SQLite 3.49.1, FastAPI 0.168.1,
+Pydantic 2.14.4. No new dependencies or database migration.
+
+Commands run from the repository root with temporary databases:
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider tests/test_monitor.py --tb=short
+40 passed in 2.06s
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider
+84 passed in 2.72s (includes the 40 monitoring tests)
+
+Before implementation the five explicit metric requests returned 422 and the
+new gap test failed. All six regressions now pass. The default remains
+error_rate. Individual and all-metric calls share per-service/per-metric
+progress. Tests include strict thresholds, ties, pagination, concurrent
+requests, future and late observations, and separate recovery counts.
+
+Additional local checks (separate from pytest totals):
+* Created two partially detected series using v0.4.0 in a temporary database.
+  v0.5.0 did not replay their old samples. A second high at 300 seconds
+  confirmed the alarm. At 300 seconds plus 1 microsecond it restarted at 1.
+* Two separate Uvicorn processes on loopback shared that temporary database.
+  Simulated each scenario once before restarting and once after. Observed
+  confirmed_abnormal metrics, then confirmed_recovery after two normal samples:
+    normal                 none
+    orders_error_rate      error_rate
+    database_connections   db_connections
+    downstream_timeout     error_rate and latency_ms
+    cpu_pressure           cpu_percent
+    memory_pressure        memory_percent
+  No extra results on a repeated run. Both processes exited with code 0.
+  SQLite integrity_check passed, table definitions unchanged, 124 sample
+  rows and 32 state rows. v0.4.0 could read the updated DB and a separate
+  restoration of the original closed backup. See README for rollback.
+* 550 samples across five metrics (seed 20261220) paged in 26 variable-size
+  calls matched chronological order and independent counters without repeats.
+* An injected failure on the second state INSERT rolled back all progress.
+  Five raw samples remained. Retry returned five results, then zero.
+* Ran the README database connection demo with Windows PowerShell and an
+  isolated local port. Observed 92, 92, 24, 24 and transitions none,
+  confirmed_abnormal, none, confirmed_recovery.
+
+Limits: demo thresholds, five-minute maximum inter-sample gap. No automatic
+collector, incident creation or LLM calls. Previously processed rows are not
+re-evaluated when upgrading.
