@@ -152,11 +152,13 @@ def test_upgrade_preserves_an_in_progress_recovery_without_inventing_start_time(
     storage.detect_pending(DetectionQuery())
     # Recreate a pre-incident database with one recovery sample already counted.
     with closing(sqlite3.connect(storage.DB_PATH)) as db:
+        db.execute("DROP TABLE tasks")
         db.execute("DROP TABLE incidents")
     storage.init_db()
     with TestClient(app) as client:
         migrated, = client.get("/incidents").json()
         assert migrated["opened_at"] is None
+        assert client.get(f"/incidents/{migrated['id']}/task").status_code == 404
         assert migrated["last_observed_at"] == "2020-01-01T00:00:02Z"
         assert client.post("/detections/run").json() == []
         assert storage.save_sample(point(3, 0.02))

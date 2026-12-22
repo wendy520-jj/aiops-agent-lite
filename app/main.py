@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app import storage
+from app import storage, tasks
 from app.incidents import Incident, IncidentQuery
 from app.monitor import Detection, DetectionQuery, SimulationQuery, simulate
 from app.schemas import MetricQuery, MetricSample
@@ -17,7 +17,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title="AI SRE Agent Lite", version="0.7.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -78,13 +78,35 @@ def get_incidents(query: Annotated[IncidentQuery, Query()]) -> list[Incident]:
     return storage.list_incidents(query)
 
 
+IncidentId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+
+
 @app.get("/incidents/{incident_id}")
-def get_incident(incident_id: Annotated[int, Path(ge=1, le=2**63 - 1)]) -> Incident:
+def get_incident(incident_id: IncidentId) -> Incident:
     """查询一条故障事件，包括已经恢复的历史事件。"""
     incident = storage.get_incident(incident_id)
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
     return incident
+
+
+@app.get("/incidents/{incident_id}/task")
+def get_task(incident_id: IncidentId) -> tasks.Task:
+    """读取该故障单的调查进度和已保存的观测。"""
+    task = tasks.get_task(incident_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
+
+
+@app.post("/incidents/{incident_id}/task/cancel")
+def cancel_task(incident_id: IncidentId) -> tasks.Task:
+    """取消排队或执行中的调查。已完成的工作不可改写。"""
+    cancelled = tasks.cancel(incident_id)
+    task = get_task(incident_id)
+    if not cancelled and task.status != "cancelled":
+        raise HTTPException(status_code=409, detail="Task already finished")
+    return task
 
 
 @app.get("/metrics")

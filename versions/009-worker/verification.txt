@@ -1,0 +1,46 @@
+Day 6 | v0.7.0 | 2026-12-22
+Base 8d913f3 (v0.6.0). Python 3.13.4, SQLite 3.49.1. No new dependencies.
+Tests used isolated temporary databases. No model or outside service was used.
+
+Before implementation:
+test_confirmed_incident_queues_one_task_and_recurrence_gets_another
+failed on the previous release with sqlite3.OperationalError: no such table: tasks.
+
+Export of staged code, without local study edits:
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_tasks.py
+13 passed in 1.20s
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider --tb=short
+105 passed in 4.03s (includes the 13 task tests).
+Annotated local checkout, same full command: 105 passed in 3.84s.
+
+Coverage includes one task per occurrence, rollback on task or progress write failure,
+four workers racing on one incident, acquisition of an independent write lock
+during collection, expiry at the exact deadline, stale and duplicate results,
+bounded reclaim, cancellation, a missing sample and idempotent upgrades.
+Lease tests use a controlled clock. Test counts are not performance measurements.
+
+Independent Uvicorn and worker processes on loopback, in a temporary directory:
+1. A v0.6.0 service stored two samples (6%, 7%) and opened incident 1.
+   Stopped the process, backed up the DB, then started v0.7.0.
+   The incident was unchanged, its task was queued, --once returned succeeded.
+2. For orders the HTTP API processed 6%, 7%, 9% at 10:00, 10:01, 10:02 UTC.
+   The transitions were none, confirmed_abnormal, none. Incident 2 was open.
+   GET /incidents/2/task showed queued, attempts=0 and evidence=null.
+   python -m app.worker --once returned succeeded, exit 0.
+   GET /incidents/2/task showed succeeded, attempts=1, lease_until=null,
+   evidence={service: orders, metric: error_rate, value: 0.07, observed_at: 2020-01-01T10:01:00Z}.
+   Incident 2 stayed open and last_observed_at stayed 2020-01-01T10:02:00Z.
+   A further --once returned idle, exit 0.
+3. Row counts were 5 samples, 2 detector states, 2 incidents, 2 tasks.
+   SQLite integrity_check returned ok, foreign_key_check returned no violations.
+   A second v0.7.0 process read the identical result. Restoring the backup
+   with v0.6.0 recovered only the two original samples and original open incident.
+   All four server processes exited 0.
+4. README PowerShell demo separately ran on an empty temporary DB with a
+   loopback test port and absolute interpreter path. Exit 0. Task 1 changed
+   queued -> succeeded and returned the 7% sample from 10:01 UTC.
+
+Scope: read-only observation collection. No LLM, diagnosis or remediation.
+A crash can cause work to run again. Only the current unexpired attempt may
+publish a result. The next poll handles expiry. Old incidents whose opening
+time is unknown do not receive fabricated observations or automatic tasks.

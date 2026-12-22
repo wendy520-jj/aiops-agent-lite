@@ -67,10 +67,12 @@ def record_detection(db: sqlite3.Connection, result: Detection) -> None:
     observed_at = result.observed_at.isoformat(timespec="microseconds")
 
     if result.transition == "confirmed_abnormal":
-        db.execute("""
+        cursor = db.execute("""
             INSERT INTO incidents (service, metric, rule_id, opened_at, last_observed_at)
             VALUES (?, ?, ?, ?, ?)
         """, (*fingerprint, observed_at, observed_at))
+        # 与故障单和检测进度一起提交，不能在这里提前 commit。
+        db.execute("INSERT INTO tasks (incident_id) VALUES (?)", (cursor.lastrowid,))
     elif result.abnormal or result.transition == "confirmed_recovery":
         # 第一次低值仍处于异常中。只有检测器确认恢复才关闭事件。
         status = "open" if result.abnormal else "resolved"

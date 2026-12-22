@@ -14,6 +14,7 @@ DB_PATH = Path("aiops-lite.db")
 
 def init_db() -> None:
     with closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute("PRAGMA foreign_keys = ON")
         db.execute("BEGIN IMMEDIATE")
         db.execute(
             """
@@ -40,7 +41,31 @@ def init_db() -> None:
             """
         )
         init_incidents(db)
+        init_tasks(db)
         db.commit()
+
+
+def init_tasks(db: sqlite3.Connection) -> None:
+    """一张故障单对应一个调查任务。旧库只补有确认时间的活动事件。"""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS tasks (
+            incident_id  INTEGER PRIMARY KEY REFERENCES incidents(id),
+            status       TEXT NOT NULL DEFAULT 'queued'
+                         CHECK (status IN ('queued','running','succeeded','failed','cancelled')),
+            attempts     INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            lease_until  REAL,
+            evidence     TEXT,
+            error        TEXT,
+            CHECK ((status = 'running') = (lease_until IS NOT NULL)),
+            CHECK ((status = 'succeeded') = (evidence IS NOT NULL)),
+            CHECK ((status = 'failed') = (error IS NOT NULL))
+        )
+    """)
+    db.execute("""
+        INSERT INTO tasks (incident_id)
+        SELECT id FROM incidents WHERE status = 'open' AND opened_at IS NOT NULL
+        ON CONFLICT (incident_id) DO NOTHING
+    """)
 
 
 def _timestamp(instant: datetime) -> str:
@@ -100,6 +125,7 @@ def detect_pending(query: DetectionQuery) -> list[Detection]:
     metrics = list(RULES) if query.metric == "all" else [query.metric]
     with closing(sqlite3.connect(DB_PATH)) as db:
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
         db.execute("BEGIN IMMEDIATE")
         # 未来时间的样本先保留，避免提前推进检测进度。
         cutoff = _timestamp(datetime.now(UTC))
