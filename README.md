@@ -1,6 +1,6 @@
 # AI SRE Agent Lite
 
-用模拟监控数据学习故障检测、调查、审批和恢复验证。当前版本 v0.7.0 可以手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。每张新故障单自动入队，由独立 Worker 取回确认样本。尚未接入定时采集或大模型。
+用模拟监控数据学习故障检测、调查、审批和恢复验证。v0.8.0 支持手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。新故障单自动入队，独立 Worker 使用 LangGraph 补查证据。当前由本地规则选择动作，尚未接入定时采集或大模型。
 
 ## 交付进度
 
@@ -12,14 +12,15 @@
 | 已验证 | 模拟监控与检测 | 五项指标可单独或一起检测，进度隔离，重启可接续，长时间断采打断连续计数 |
 | 已验证 | 事件管理 | 连续异常只产生一个活动事件，恢复后保留历史，复发分配新 ID |
 | 已验证 | 单机任务和 Worker | 并发领取、取消、过期重领、拒绝迟交，独立进程取回确认样本 |
-| 下一步 | 调查流程与推理管理 | 验证工具路由、调用超时、限流和成本记录 |
-| 待开发 | LangGraph 调查、检索、记忆与沙箱 | 追溯证据，拒绝越权工具调用，缺证时明确交接 |
+| 已验证 | LangGraph 调查 | 有数据提前结束、查空改查历史、限制查询次数、按领取凭证保存步骤 |
+| 下一步 | 工具执行与校验 | 验证参数、服务范围、权限、超时和失败处理 |
+| 待开发 | 推理管理、检索、记忆与沙箱 | 记录成本，限制并发，追溯引用，缺证时交接 |
 | 待开发 | 审批、模拟修复和恢复 | 未批准不能执行，重复操作不重复生效，凭后续样本验证恢复 |
 | 待开发 | 对照评测和最终演示 | 同一批案例比较固定流程和动态调查，保留失败记录和复现步骤 |
 
 ## 动手运行
 
-在 VS Code 打开 `aiops-agent-lite` 文件夹，在 PowerShell 终端运行下面这一行。
+在 VS Code 打开 `aiops-agent-lite` 文件夹。首次安装见[从新目录安装](#从新目录安装)，从旧版升级先看[升级与回退](#升级与回退)。在 PowerShell 终端运行下面这一行。
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
@@ -198,21 +199,39 @@ $event = Invoke-RestMethod -Uri "$base/incidents?service=$service"
 $task = "$base/incidents/$($event[0].id)/task"
 Invoke-RestMethod -Uri $task
 .\.venv\Scripts\python.exe -m app.worker --once
-Invoke-RestMethod -Uri $task | ConvertTo-Json
+Invoke-RestMethod -Uri $task | ConvertTo-Json -Depth 8
 ```
 
-空队列起步时，前一次查询返回 `queued`，后一次为 `succeeded`，`attempts=1`。第二条的 7% 触发确认，第三条的 9% 更新最近观测时间。Worker 只取确认时刻的 7%，故障单仍为 `open`。即使恢复先于领取，也保留当时的观测供复盘。取证成功不代表已确诊或已修复。
+空队列起步时，前一次查询返回 `queued`，后一次为 `succeeded`，`attempts=1`。第二条的 7% 触发确认，第三条的 9% 更新最近观测时间。`evidence` 保留 10:01 的 7%，`investigation.steps` 先记录延迟查空，再记录 10:00 的 6%。故障单仍为 `open`。取证成功不代表已确诊或已修复。
 
 - [Worker](app/worker.py) 与 API 通过工作目录下的同一个 SQLite 文件通信。`--once` 每次最多领取一条，优先处理 ID 较小的可领取任务。若有旧任务，可多执行几次或用 `.\.venv\Scripts\python.exe -m app.worker` 持续轮询，空闲时每秒检查一次。按 Ctrl+C 停止。Worker 不负责采样或检测。
 - [队列](app/tasks.py) 以短写事务领取并提交 `running`，读证据时不持有写锁。任务状态仍为 `running`、领取次数仍匹配、租约尚未到期，三项都成立才能写回。取消不会强制终止正在执行的 Python 函数，但能阻止它提交。
 - 每次领取有 30 秒租约。进程中断后，租约到期才可重领，最多共 3 次。第三次过期后在下一次轮询标为 `failed`。取证抛出异常时立即失败，只存异常类型。当前无续租，不保证函数只执行一次，处理器只读。系统时钟跳变可能影响租约。
 - `--once` 输出 `succeeded` 或 `idle` 时退出码为 0，`failed` 或 `discarded` 时为 1。`idle` 只表示本轮没有领取任务，`discarded` 表示结果无权写入。以具体任务的查询结果为准。
 
+### 调查如何选择下一步
+
+[调查图](app/investigation.py) 由 Worker 进程编译一次，每张故障单传入自己的确认样本和空步骤列表。
+
+```mermaid
+flowchart LR
+  A[确认样本] --> P[plan 选择动作]
+  P -->|还需补查且有额度| Q[query 只读查询]
+  Q -->|记录结果与剩余额度| P
+  P -->|主动结束或额度不足| F[finish 整理结果]
+  F --> W[任务服务校验租约并写回]
+```
+
+- 首次补查看同一服务、同一采样时间的相关指标。错误率和延迟相互查询，CPU 和内存相互查询，数据库连接数查延迟。这些配对只用于取证，不能据此认定因果关系。
+- 查到就结束。要复现此分支，在上面脚本运行 Worker 之前再向同一服务提交一条 `latency_ms=420`、`observed_at=2020-01-01T10:01:00Z` 的样本。结果只有一次查询，剩余额度为 1。
+- 查空记为 `sample: null`，改查同一服务、原指标在确认时间之前 5 分钟内最近的一条。两次均查空也会保留步骤。查询按调查时库中的采样时间筛选，可能包含后来补录的观测。查询抛出异常则任务失败，仅记录异常类型。
+- 确认样本由 Worker 预取。图内最多再查两次，查空也消耗次数。策略主动结束时为 `finished`，额度用完仍要求查询时由程序强制结束并标记 `budget_exhausted`。图内进度存在内存中，完整结果和确认样本一起按租约写回。中断重领会从头取证。
+
 ## 升级与回退
 
 1. 停止 API、Worker 和其他写库进程。备份项目根目录的 `aiops-lite.db`，保留同名辅助文件。只使用 Lite 自己的库。可在停机后用 SQLite 的备份接口生成独立副本，路径请选未使用的文件名。
-2. 在原目录用 v0.7.0 启动。初始化事务会新增 `tasks` 表。v0.6.0 的三张表保留，只有仍为 `open` 且有确认时间的旧事件会补任务。重复启动不重置既有任务。旧库已恢复事件、从 v0.5.0 升级而缺少确认时间的事件不补任务，查询可返回 404。
-3. 若升级失败，停止 API 和 Worker，把升级现场库及辅助文件保存在独立目录。用标签 `v0.6.0` 的代码配合升级前备份的副本恢复，重启后核对历史样本和事件。备份之后的新数据需从现场库另行核对。避免让新旧进程共用同一个数据库。
+2. 在项目虚拟环境中执行 `.\.venv\Scripts\python.exe -m pip install -e ".[dev]"` 安装新增依赖 LangGraph。启动 v0.8.0 时，初始化事务给 v0.7.0 的 `tasks` 表添加可空列 `investigation`。旧结果保留，旧任务不重跑，旧调查记录为 `null`。排队中的任务可由新版 Worker 领取。重复启动不会重复添加列。
+3. 若升级失败，停止 API 和 Worker，把升级现场库及辅助文件保存在独立目录。用标签 `v0.7.0` 的代码配合升级前备份的副本恢复，重启后核对历史样本、事件和任务。备份之后的新数据需从现场库另行核对。避免让新旧进程共用同一个数据库。
 
 ## 健康检查
 
@@ -243,4 +262,6 @@ python -m venv .venv
 
 [任务测试](tests/test_tasks.py) 覆盖同批复发、写入失败回滚、并发领取、锁释放、租约、迟交、取消、丢失证据和旧库补单。
 
-参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/009-worker/verification.txt)。
+[调查测试](tests/test_investigation.py) 覆盖两条查询路径、五项指标、时间与服务隔离、预算、查询失败、取消和过期后的结果丢弃及旧库升级。
+
+参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/010-investigation/verification.txt)。

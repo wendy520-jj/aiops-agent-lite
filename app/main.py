@@ -17,7 +17,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.7.0", lifespan=lifespan)
+app = FastAPI(title="AI SRE Agent Lite", version="0.8.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)

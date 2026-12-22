@@ -6,6 +6,7 @@ from contextlib import closing
 from time import sleep
 
 from app import storage, tasks
+from app.investigation import investigate
 from app.schemas import MetricSample
 
 
@@ -32,11 +33,12 @@ def run_once() -> str:
     # 领取已提交。调查期间不持有 SQLite 写锁。
     try:
         evidence = collect_evidence(claim.incident_id)
+        investigation = investigate(evidence)
     except Exception as exc:
         saved = tasks.finish(claim, error=type(exc).__name__)
         return "failed" if saved else "discarded"
 
-    saved = tasks.finish(claim, evidence=evidence)
+    saved = tasks.finish(claim, evidence=evidence, investigation=investigation)
     return "succeeded" if saved else "discarded"
 
 

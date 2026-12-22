@@ -1,0 +1,35 @@
+Day 7 | v0.8.0 | 2026-12-22
+Base 4fdf6c3 (v0.7.0). Python 3.13.4, SQLite 3.49.1, LangGraph 1.2.24.
+Tested code tree ec0e22786b0a4f6c411ee83675eda58ac3f3dad5 before adding this record.
+Only temporary databases were used. No model requests. pip check passed.
+
+Export of staged code, without local study edits:
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_tasks.py tests/test_investigation.py
+27 passed in 1.89s
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider --tb=short
+119 passed in 4.71s (including the 27 above).
+Annotated local checkout, same full command: 119 passed in 4.67s.
+Windows sandbox blocked TestClient at asyncio socketpair startup. Completed runs
+used local loopback outside that sandbox. Durations are not benchmarks.
+
+Separate Uvicorn and Worker processes on 127.0.0.1, temporary directories:
+1. With v0.7.0 create one completed and one queued investigation. Stop server
+   and use SQLite backups for the upgrade and the restore checks.
+2. v0.8.0 preserves both tasks and adds investigation=null. The old completed
+   task stays completed. Create another task for a different service.
+3. For both services error rates are 6%, 7%, 9% at 10:00, 10:01, 10:02 UTC.
+   Both --once runs printed succeeded and exited 0. Both tasks had attempts=1,
+   evidence.value=0.07, observed_at=2020-01-01T10:01:00Z and status=succeeded.
+   Both incidents remained open. Selected fields from GET /incidents/{id}/task:
+   2 orders: related latency_ms null, remaining 1. previous error_rate 0.06
+     at 10:00, remaining 0. stop_reason=finished.
+   3 payments: related latency_ms 420.0 at 10:01, remaining 1. stop_reason=finished.
+4. Restart v0.8.0. Both task responses are unchanged. integrity_check ok and
+   foreign_key_check empty. v0.7.0 reads the original two tasks from a backup
+   with identical responses. All four server processes exited 0.
+
+Automated negative cases include a planner always requesting another query
+(only two lookups ran, stop_reason=budget_exhausted), cross-service and time
+isolation, 300/301 second boundaries, tool error, cancellation and expiry.
+The Worker preloads the confirmation sample. The graph only counts additional
+queries. Its policy is deterministic. No root cause or recovery is inferred.

@@ -78,3 +78,15 @@ class MetricQuery(MetricSeries):
         if self.start is not None and self.end is not None and self.start >= self.end:
             raise ValueError("start must be earlier than end")
         return self
+
+
+class QueryStep(BaseModel):
+    action: Literal["related", "previous"]
+    metric: MetricName
+    sample: MetricSample | None  # 查询成功但没有数据时为 None。
+    remaining: int = Field(ge=0)
+
+
+class Investigation(BaseModel):
+    steps: list[QueryStep]
+    stop_reason: Literal["finished", "budget_exhausted"]

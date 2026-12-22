@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from app import storage
-from app.schemas import MetricSample
+from app.schemas import Investigation, MetricSample
 
 LEASE_SECONDS = 30
 MAX_ATTEMPTS = 3
@@ -23,6 +23,7 @@ class Task(BaseModel):
     attempts: int
     lease_until: datetime | None
     evidence: MetricSample | None
+    investigation: Investigation | None
     error: str | None
 
 
@@ -39,8 +40,9 @@ def get_task(incident_id: int) -> Task | None:
     if row is None:
         return None
     data = dict(row)
-    if data["evidence"] is not None:
-        data["evidence"] = json.loads(data["evidence"])
+    for field in ("evidence", "investigation"):
+        if data[field] is not None:
+            data[field] = json.loads(data[field])
     return Task.model_validate(data)
 
 
@@ -71,18 +73,24 @@ def claim_next() -> Claim | None:
         return Claim(incident_id, attempts + 1)
 
 
-def finish(claim: Claim, *, evidence: MetricSample | None = None, error: str | None = None) -> bool:
+def finish(
+    claim: Claim, *, evidence: MetricSample | None = None,
+    investigation: Investigation | None = None, error: str | None = None,
+) -> bool:
     """只接受当前且未过期的领取者提交的成功或失败结果。"""
     if (evidence is None) == (error is None):
         raise ValueError("Supply either evidence or an error")
+    if investigation is not None and evidence is None:
+        raise ValueError("Investigation requires confirmation evidence")
     status = "failed" if error is not None else "succeeded"
     payload = evidence.model_dump_json() if evidence is not None else None
+    trace = investigation.model_dump_json() if investigation is not None else None
     with closing(sqlite3.connect(storage.DB_PATH)) as db:
         db.execute("BEGIN IMMEDIATE")
         cursor = db.execute("""
-            UPDATE tasks SET status = ?, lease_until = NULL, evidence = ?, error = ?
+            UPDATE tasks SET status = ?, lease_until = NULL, evidence = ?, investigation = ?, error = ?
             WHERE incident_id = ? AND status = 'running' AND attempts = ? AND lease_until > ?
-        """, (status, payload, error, claim.incident_id, claim.attempt, time()))
+        """, (status, payload, trace, error, claim.incident_id, claim.attempt, time()))
         db.commit()
         return cursor.rowcount == 1
 

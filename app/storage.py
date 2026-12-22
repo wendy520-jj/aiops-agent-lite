@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app.incidents import Incident, IncidentQuery, init_incidents, record_detection
 from app.monitor import RULES, Detection, DetectionQuery, evaluate
-from app.schemas import MetricQuery, MetricSample
+from app.schemas import MetricName, MetricQuery, MetricSample
 
 DB_PATH = Path("aiops-lite.db")
 
@@ -55,12 +55,17 @@ def init_tasks(db: sqlite3.Connection) -> None:
             attempts     INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
             lease_until  REAL,
             evidence     TEXT,
+            investigation TEXT,
             error        TEXT,
             CHECK ((status = 'running') = (lease_until IS NOT NULL)),
             CHECK ((status = 'succeeded') = (evidence IS NOT NULL)),
             CHECK ((status = 'failed') = (error IS NOT NULL))
         )
     """)
+    # v0.7 的已完成任务保留确认样本，不补造调查记录。
+    columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
+    if "investigation" not in columns:
+        db.execute("ALTER TABLE tasks ADD COLUMN investigation TEXT")
     db.execute("""
         INSERT INTO tasks (incident_id)
         SELECT id FROM incidents WHERE status = 'open' AND opened_at IS NOT NULL
@@ -118,6 +123,24 @@ def list_samples(query: MetricQuery) -> list[MetricSample]:
         db.row_factory = sqlite3.Row
         rows = db.execute(sql, params).fetchall()
     return [MetricSample.model_validate(dict(row)) for row in rows]
+
+
+def lookup_sample(
+    anchor: MetricSample, metric: MetricName, *, previous: bool
+) -> MetricSample | None:
+    """限定在告警服务。只取确认时刻的观测，或严格早于它的最近一条。"""
+    sql = """
+        SELECT service, metric, observed_at, value FROM metric_samples
+        WHERE service = ? AND metric = ?
+    """
+    if previous:
+        sql += " AND observed_at < ? ORDER BY observed_at DESC LIMIT 1"
+    else:
+        sql += " AND observed_at = ?"
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute(sql, (anchor.service, metric, _timestamp(anchor.observed_at))).fetchone()
+    return MetricSample.model_validate(dict(row)) if row is not None else None
 
 
 def detect_pending(query: DetectionQuery) -> list[Detection]:
