@@ -25,13 +25,20 @@ def test_sample_survives_restart():
         assert result.json() == [NORMALIZED]
 
 
-def test_validation_and_rejected_writes_leave_history_unchanged():
+def test_removed_preview_route_does_not_write_samples():
+    with TestClient(app) as client:
+        assert client.post("/metrics/validate", json=SAMPLE).status_code == 404
+        assert "/metrics/validate" not in client.get("/openapi.json").json()["paths"]
+        assert client.get("/metrics", params=SERIES).json() == []
+
+
+def test_invalid_write_leaves_history_unchanged():
     with TestClient(app) as client:
         assert client.post("/metrics", json=SAMPLE).status_code == 201
         later = SAMPLE | {"observed_at": "2026-12-17T02:01:00Z"}
-        assert client.post("/metrics/validate", json=later).status_code == 200
         assert client.post("/metrics", json=later | {"value": 7}).status_code == 422
         assert client.get("/metrics", params=SERIES).json() == [NORMALIZED]
+        assert client.post("/metrics", json=later).status_code == 201
 
 
 def test_same_instant_cannot_overwrite_an_observation():

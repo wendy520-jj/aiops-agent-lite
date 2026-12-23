@@ -1,0 +1,23 @@
+Day 7 follow-up | v0.8.1 | 2026-12-23
+Base d927850 (v0.8.0). Tested source tree before this record:
+428d9e370d0033a7133fae3dfb65954f62fcfc42
+
+Before removing the route, the new regression test failed as expected.
+POST /metrics/validate returned 200 where the test expected 404.
+
+Staged source exported without uncommitted classroom changes, temporary SQLite:
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_metrics.py tests/test_storage.py
+43 passed in 0.87s
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider --tb=short
+120 passed in 4.75s (including the 43 above).
+Annotated local checkout, same full command: 120 passed in 4.64s.
+The times are individual test runs. No model calls were made.
+
+Verified 404 on the removed endpoint, absence in OpenAPI, and no new row.
+POST /metrics checks the input before writing. Valid new samples return 201,
+duplicate keys return 409 and invalid samples return 422 without a write.
+Local editable metadata and FastAPI both report 0.8.1. pip check passed.
+
+No schema change from v0.8.0. Clients needing local validation without a write
+can use MetricSample.model_validate(data). To restore the old HTTP preview,
+run the v0.8.0 release and restart the service with the same database.

@@ -17,7 +17,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.8.0", lifespan=lifespan)
+app = FastAPI(title="AI SRE Agent Lite", version="0.8.1", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -33,12 +33,6 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
 @app.get("/health")
 def health():
     return {"status": "ok"}
-
-
-@app.post("/metrics/validate")
-def validate_metric(sample: MetricSample) -> MetricSample:
-    """校验一条监控样本并统一为 UTC 时间，不保存样本或触发告警。"""
-    return sample
 
 
 @app.post(

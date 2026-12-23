@@ -65,33 +65,34 @@ def test_collector_and_api_represent_the_same_instant():
     assert collected == MetricSample.model_validate(SAMPLE)
 
 
-def test_validate_metric_returns_normalized_sample():
+def test_create_metric_accepts_cpu_percentage_and_normalizes_sample():
+    payload = SAMPLE | {"service": " orders ", "metric": "cpu_percent", "value": 7}
     with TestClient(app) as client:
-        response = client.post("/metrics/validate", json=SAMPLE | {"service": " orders "})
+        response = client.post("/metrics", json=payload)
 
-    assert response.status_code == 200
-    assert response.json() == SAMPLE | {"observed_at": "2026-12-17T02:00:00Z"}
+    assert response.status_code == 201
+    assert response.json() == payload | {"service": "orders", "observed_at": "2026-12-17T02:00:00Z"}
 
 
-def test_validate_metric_rejects_wrong_error_rate_unit():
+def test_create_metric_rejects_wrong_error_rate_unit():
     with TestClient(app) as client:
-        response = client.post("/metrics/validate", json=SAMPLE | {"value": 7})
+        response = client.post("/metrics", json=SAMPLE | {"value": 7})
 
     assert response.status_code == 422
     assert "error_rate" in response.json()["detail"][0]["msg"]
     assert "input" not in response.json()["detail"][0]
 
 
-def test_validate_metric_rejects_utc_overflow():
+def test_create_metric_rejects_utc_overflow():
     payload = SAMPLE | {"observed_at": "0001-01-01T00:00:00+08:00"}
     with TestClient(app) as client:
-        response = client.post("/metrics/validate", json=payload)
+        response = client.post("/metrics", json=payload)
 
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["body", "observed_at"]
 
 
-def test_validate_metric_rejects_number_too_large_for_float():
+def test_create_metric_rejects_number_too_large_for_float():
     # Send the literal JSON number so the HTTP client doesn't convert it to infinity.
     payload = (
         '{"service":"orders","metric":"latency_ms","value":1e999,'
@@ -99,7 +100,7 @@ def test_validate_metric_rejects_number_too_large_for_float():
     )
     with TestClient(app) as client:
         response = client.post(
-            "/metrics/validate", content=payload, headers={"Content-Type": "application/json"}
+            "/metrics", content=payload, headers={"Content-Type": "application/json"}
         )
 
     assert response.status_code == 422

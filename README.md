@@ -1,6 +1,6 @@
 # AI SRE Agent Lite
 
-用模拟监控数据学习故障检测、调查、审批和恢复验证。v0.8.0 支持手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。新故障单自动入队，独立 Worker 使用 LangGraph 补查证据。当前由本地规则选择动作，尚未接入定时采集或大模型。
+用模拟监控数据学习故障检测、调查、审批和恢复验证。v0.8.1 支持手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。新故障单自动入队，独立 Worker 使用 LangGraph 补查证据。当前由本地规则选择动作，尚未接入定时采集或大模型。
 
 ## 交付进度
 
@@ -28,9 +28,9 @@
 
 保持终端运行，用浏览器打开 [健康检查](http://127.0.0.1:8000/health) 和 [接口文档](http://127.0.0.1:8000/docs)。把路径改成 `/missing`，看看返回内容有什么变化。回到终端按 `Ctrl+C` 停止服务。
 
-## 校验一条监控样本
+## 校验并保存一条监控样本
 
-打开 [接口文档](http://127.0.0.1:8000/docs)，展开 `POST /metrics/validate`，选择 **Try it out**，填入下方 JSON 并点击 **Execute**。
+打开 [接口文档](http://127.0.0.1:8000/docs)，展开 `POST /metrics`，选择 **Try it out**，填入下方 JSON 并点击 **Execute**。**合法的新样本会写入 SQLite。**
 
 ```json
 {
@@ -41,7 +41,7 @@
 }
 ```
 
-成功时返回 200，样本时间变为 `2026-12-17T02:00:00Z`，表示同一时刻的 UTC 时间。这个接口只校验输入，不存储、不检测异常。错误率 7% 是合法的观测值，系统是否要告警取决于后续检测规则。
+首次保存返回 201，样本时间变为 `2026-12-17T02:00:00Z`，表示同一时刻的 UTC 时间。重复提交同一服务、指标和采样时间返回 409。错误率 7% 是合法的观测值。保存后需单独调用 `POST /detections/run` 才会检测异常。
 
 | `metric` | `value` 的单位与范围 |
 | --- | --- |
@@ -52,11 +52,11 @@
 
 服务名去掉首尾空白后长度须为 1 到 50。数值必须是有限的 JSON 数字。接口时间使用带时区的 ISO 8601 字符串，不接收数字时间戳。四个字段均必填，额外字段（含模拟场景标签）会被拒绝。
 
-把示例的 `value` 改为 `7`，返回 422。FastAPI 将请求体交给 [MetricSample](app/schemas.py) 校验，字段合法后再检查指标对应的取值范围。失败时由 [异常处理器](app/main.py) 返回错误位置、原因和类型。成功时才进入 `validate_metric()`。实现参考 [FastAPI 请求体示例](https://github.com/fastapi/fastapi/blob/master/docs_src/body/tutorial001.py)。
+把示例的 `value` 改为 `7`，返回 422。FastAPI 将请求体交给 [MetricSample](app/schemas.py) 校验，字段合法后再检查指标对应的取值范围。失败时由 [异常处理器](app/main.py) 返回错误位置、原因和类型。校验成功后才进入 `create_metric()` 尝试保存。实现参考 [FastAPI 请求体示例](https://github.com/fastapi/fastapi/blob/master/docs_src/body/tutorial001.py)。
 
 ## 保存和查询历史
 
-先在项目根目录按前文启动服务。另开一个 PowerShell 终端，执行下面的写入和查询命令。示例会在本地保存一条真实的数据库记录。
+保持服务运行，另开一个 PowerShell 终端。如果已通过接口文档保存了上面的样本，直接执行下面最后一行查询即可。
 
 ```powershell
 $body = '{"service":"orders","metric":"error_rate","value":0.07,"observed_at":"2026-12-17T10:00:00+08:00"}'
@@ -66,7 +66,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:8000/metrics?service=orders&metric=erro
 
 1. 首次写入返回 201。重启服务后只执行最后一行，仍能查到错误率 `0.07`。
 2. 重发相同样本会收到 409。即使把时间改为等价的 `2026-12-17T02:00:00Z` 并修改数值，也会保留第一条记录。PowerShell 会将 409 显示为请求错误。
-3. 把错误率改为 `7`，输入校验先返回 422，数据库内容不变。若只想试填，使用 `POST /metrics/validate`。
+3. 把错误率改为 `7`，输入校验先返回 422，数据库内容不变。
 
 `GET /metrics` 必填 `service` 和 `metric`，无匹配记录返回 `[]`。可选 `start`（包含）、`end`（不包含）和 `limit`（默认 100，范围 1～500）。时间边界须有时区，同时传入时要求起点早于终点。结果按采集时间从早到晚排列。手写 URL 时建议用 UTC 的 `Z` 表示法，时区偏移中的 `+` 要编码为 `%2B`。
 
@@ -229,8 +229,12 @@ flowchart LR
 
 ## 升级与回退
 
+**从 v0.8.0 升级到 v0.8.1** 无需迁移数据库。旧的 `POST /metrics/validate` 已移除，请求返回 404。原来先预检再提交的客户端只需调用一次 `POST /metrics`。仅需本地校验的 Python 调用方可直接使用 `MetricSample.model_validate(data)`，避免写库。如需恢复旧接口，可切回 `v0.8.0` 并重启服务。
+
+**从 v0.7.0 升级** 涉及调查记录列，请先备份数据库。
+
 1. 停止 API、Worker 和其他写库进程。备份项目根目录的 `aiops-lite.db`，保留同名辅助文件。只使用 Lite 自己的库。可在停机后用 SQLite 的备份接口生成独立副本，路径请选未使用的文件名。
-2. 在项目虚拟环境中执行 `.\.venv\Scripts\python.exe -m pip install -e ".[dev]"` 安装新增依赖 LangGraph。启动 v0.8.0 时，初始化事务给 v0.7.0 的 `tasks` 表添加可空列 `investigation`。旧结果保留，旧任务不重跑，旧调查记录为 `null`。排队中的任务可由新版 Worker 领取。重复启动不会重复添加列。
+2. 在项目虚拟环境中执行 `.\.venv\Scripts\python.exe -m pip install -e ".[dev]"` 安装新增依赖 LangGraph。启动新版时，初始化事务给 v0.7.0 的 `tasks` 表添加可空列 `investigation`。旧结果保留，已完成的任务不重跑，旧调查记录为 `null`。排队中的任务可由新版 Worker 领取。重复启动不会重复添加列。
 3. 若升级失败，停止 API 和 Worker，把升级现场库及辅助文件保存在独立目录。用标签 `v0.7.0` 的代码配合升级前备份的副本恢复，重启后核对历史样本、事件和任务。备份之后的新数据需从现场库另行核对。避免让新旧进程共用同一个数据库。
 
 ## 健康检查
@@ -264,4 +268,4 @@ python -m venv .venv
 
 [调查测试](tests/test_investigation.py) 覆盖两条查询路径、五项指标、时间与服务隔离、预算、查询失败、取消和过期后的结果丢弃及旧库升级。
 
-参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/010-investigation/verification.txt)。
+参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/011-metric-api/verification.txt)。
