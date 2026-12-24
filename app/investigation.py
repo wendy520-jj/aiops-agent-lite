@@ -1,27 +1,20 @@
 """围绕确认样本做只读调查。当前由本地规则决定下一步。"""
 
+from copy import deepcopy
 from typing import Literal, NotRequired, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from app import storage
-from app.monitor import MAX_GAP
-from app.schemas import Investigation, MetricName, MetricSample, QueryStep
+from app import tools
+from app.schemas import Investigation, MetricSample, QueryStep
 
 TOOL_BUDGET = 2
-RELATED: dict[MetricName, MetricName] = {
-    "error_rate": "latency_ms",
-    "latency_ms": "error_rate",
-    "cpu_percent": "memory_percent",
-    "memory_percent": "cpu_percent",
-    "db_connections": "latency_ms",
-}
 
 
 class State(TypedDict):
     evidence: MetricSample
     steps: list[QueryStep]
-    action: NotRequired[Literal["related", "previous", "finish"]]
+    action: NotRequired[tools.Action]
     result: NotRequired[Investigation]
 
 
@@ -42,18 +35,8 @@ def route(state: State) -> Literal["query", "finish"]:
 
 
 def query(state: State) -> dict:
-    anchor = state["evidence"]
     action = state["action"]
-    if action == "related":
-        metric = RELATED[anchor.metric]
-    elif action == "previous":
-        metric = anchor.metric
-    else:
-        raise ValueError("Unknown query")
-
-    sample = storage.lookup_sample(anchor, metric, previous=action == "previous")
-    if sample is not None and anchor.observed_at - sample.observed_at > MAX_GAP:
-        sample = None
+    metric, sample = tools.execute(action, state["evidence"])
     step = QueryStep(
         action=action, metric=metric, sample=sample,
         remaining=TOOL_BUDGET - len(state["steps"]) - 1,
@@ -67,8 +50,14 @@ def finish(state: State) -> dict:
 
 
 def build_graph(planner=plan):
+    def checked_plan(state: State) -> dict:
+        # 规划器读取副本。只有通过校验的动作能写回图状态。
+        proposal = planner(deepcopy(state))
+        decision = tools.Decision.model_validate(proposal)
+        return {"action": decision.action}
+
     graph = StateGraph(State)
-    graph.add_node("plan", planner)
+    graph.add_node("plan", checked_plan)
     graph.add_node("query", query)
     graph.add_node("finish", finish)
     graph.add_edge(START, "plan")
