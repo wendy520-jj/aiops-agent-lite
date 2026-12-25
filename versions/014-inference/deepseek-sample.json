@@ -1,0 +1,76 @@
+{
+  "bytes": 1474,
+  "sha256": "51bfae5239444851a983f944b45e7335ffcc639919fb7a08fe91076c63ebd935",
+  "upper_estimate": 0.02048,
+  "context": {
+    "alert": {
+      "service": "orders",
+      "metric": "error_rate",
+      "value": 0.07,
+      "observed_at": "2020-01-01T10:01:00Z"
+    },
+    "steps": [
+      {
+        "action": "related",
+        "metric": "latency_ms",
+        "sample": null,
+        "remaining": 1
+      },
+      {
+        "action": "previous",
+        "metric": "error_rate",
+        "sample": {
+          "service": "orders",
+          "metric": "error_rate",
+          "value": 0.06,
+          "observed_at": "2020-01-01T10:00:00Z"
+        },
+        "remaining": 0
+      }
+    ],
+    "runbook": [
+      {
+        "source_id": "orders#error_rate",
+        "title": "订单错误率",
+        "text": "按接口核对失败请求数和总请求数，确认统计窗口一致。再对照同一时段的响应延迟和错误日志，按请求编号追踪失败环节。"
+      }
+    ]
+  },
+  "provider_http": 200,
+  "reported_model": "deepseek-flash",
+  "finish": "stop",
+  "content": "{\"hypothesis\":\"orders 的 error_rate 告警值为 0.07，上一时点样本为 0.06，但 latency_ms 相关查询本次未返回样本，且缺少接口级失败请求数/总请求数、错误日志与对照窗口数据，无法确认是否存在真实升高或定位根因，根因待确认。\",\"next_step\":\"先补查同一统计窗口内各接口的失败请求数、总请求数和分母，确认口径一致；同时在不改变窗口的前提下重新查询 latency_ms，并调取错误日志按请求编号追踪失败环节。由 orders 服务值班/负责人跟进，必要时交给日志或链路追踪人员。\",\"source_id\":\"orders#error_rate\",\"quote\":\"按接口核对失败请求数和总请求数，确认统计窗口一致。再对照同一时段的响应延迟和错误日志，按请求编号追踪失败环节。\"}",
+  "report_http": 200,
+  "report": {
+    "incident_id": 1,
+    "status": "needs_review",
+    "draft": {
+      "hypothesis": "orders 的 error_rate 告警值为 0.07，上一时点样本为 0.06，但 latency_ms 相关查询本次未返回样本，且缺少接口级失败请求数/总请求数、错误日志与对照窗口数据，无法确认是否存在真实升高或定位根因，根因待确认。",
+      "next_step": "先补查同一统计窗口内各接口的失败请求数、总请求数和分母，确认口径一致；同时在不改变窗口的前提下重新查询 latency_ms，并调取错误日志按请求编号追踪失败环节。由 orders 服务值班/负责人跟进，必要时交给日志或链路追踪人员。",
+      "source_id": "orders#error_rate",
+      "quote": "按接口核对失败请求数和总请求数，确认统计窗口一致。再对照同一时段的响应延迟和错误日志，按请求编号追踪失败环节。"
+    },
+    "trace": {
+      "model": "deepseek-flash",
+      "elapsed_ms": 1607.504,
+      "attempts": [
+        {
+          "sent": true,
+          "queue_ms": 0.008,
+          "elapsed_ms": 1607.45,
+          "http_status": 200,
+          "usage": {
+            "prompt_tokens": 342,
+            "completion_tokens": 184,
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 342
+          },
+          "estimated_cny": 0.002156,
+          "error": null
+        }
+      ]
+    }
+  },
+  "task_unchanged": true,
+  "incident_status": "open"
+}

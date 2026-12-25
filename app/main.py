@@ -1,23 +1,41 @@
+import asyncio
+import logging
+import os
 from contextlib import asynccontextmanager
 from typing import Annotated
 
+import httpx
 from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app import runbook, storage, tasks
+from app import reports, runbook, storage, tasks
 from app.incidents import Incident, IncidentQuery
+from app.inference import InferenceError, InferenceManager, ModelConfig
 from app.monitor import Detection, DetectionQuery, SimulationQuery, simulate
 from app.schemas import MetricQuery, MetricSample
+
+logger = logging.getLogger("uvicorn.error.reports")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     storage.init_db()
-    yield
+    app.state.inference = None
+    if os.getenv("AIOPS_LITE_REPORTS") != "1":
+        yield
+        return
+
+    config = ModelConfig.from_env()
+    async with httpx.AsyncClient(trust_env=False) as client:
+        app.state.inference = InferenceManager(config, client)
+        try:
+            yield
+        finally:
+            app.state.inference = None
 
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.10.0", lifespan=lifespan)
+app = FastAPI(title="AI SRE Agent Lite", version="0.11.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -103,6 +121,32 @@ def get_task(incident_id: IncidentId) -> tasks.Task:
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return task
+
+
+@app.post("/incidents/{incident_id}/report")
+async def create_report(incident_id: IncidentId, request: Request) -> reports.Report:
+    """显式请求一次模型草稿。使用已完成的调查，不重新领任务或执行工具。"""
+    manager = request.app.state.inference
+    if manager is None:
+        raise HTTPException(status_code=503, detail="Reports disabled")
+    task = await asyncio.to_thread(get_task, incident_id)
+    if task.status != "succeeded" or task.evidence is None or task.investigation is None:
+        raise HTTPException(status_code=409, detail="Completed investigation required")
+
+    try:
+        hits = await asyncio.to_thread(runbook.search, task.evidence.service, task.evidence.metric)
+        if not hits:
+            raise HTTPException(status_code=409, detail="No matching runbook evidence")
+        report = await reports.generate_report(task, hits, manager)
+        logger.info("incident=%s needs_review %s", incident_id, report.trace.model_dump_json())
+        return report
+    except runbook.RunbookUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Runbook unavailable") from exc
+    except InferenceError as exc:
+        logger.warning("incident=%s %s %s", incident_id, exc.code, exc.trace.model_dump_json())
+        status = 504 if exc.code in ("request_timeout", "deadline_exceeded") else 502
+        detail = {"code": exc.code, "trace": exc.trace.model_dump(mode="json")}
+        raise HTTPException(status_code=status, detail=detail) from None
 
 
 @app.post("/incidents/{incident_id}/task/cancel")

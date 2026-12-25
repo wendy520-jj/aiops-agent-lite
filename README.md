@@ -1,6 +1,6 @@
 # AI SRE Agent Lite
 
-用模拟监控数据学习故障检测、调查、审批和恢复验证。v0.10.0 支持手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。新故障单自动入队，独立 Worker 使用 LangGraph 和受限的只读工具补查证据。值班人员还可按故障单查阅运维手册。当前由本地规则选择动作，尚未接入定时采集或大模型。
+用模拟监控数据学习故障检测、调查、审批和恢复验证。v0.11.0 支持手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。独立 Worker 使用 LangGraph 和本地规则选择只读工具，保存调查结果。值班人员可查阅手册，也可在调查完成后单独请求 DeepSeek 生成待审报告。模型调用默认关闭，当前没有定时采集。
 
 ## 交付进度
 
@@ -15,7 +15,7 @@
 | 已验证 | LangGraph 调查 | 有数据提前结束、查空改查历史、限制查询次数、按领取凭证保存步骤 |
 | 已验证 | 只读工具 | 越界请求不查库，错误结果不入报告，查空和查询失败分别处理 |
 | 已验证 | 手册检索 | 按故障单限定服务，返回带来源的原文，区分查空与检索不可用 |
-| 下一步 | 推理管理 | 记录耗时、用量与估算费用，限制并发和等待时间 |
+| 已验证 | 推理管理与报告草稿 | 记录排队、耗时、用量和估算费用，限制并发与等待，核验手册引用 |
 | 待开发 | 记忆与沙箱 | 控制历史信息和工具的访问范围 |
 | 待开发 | 审批、模拟修复和恢复 | 未批准不能执行，重复操作不重复生效，凭后续样本验证恢复 |
 | 待开发 | 对照评测和最终演示 | 同一批案例比较固定流程和动态调查，保留失败记录和复现步骤 |
@@ -259,7 +259,57 @@ flowchart LR
 
 `check_citation` 只检查来源属于本次结果且引文是对应正文的非空连续片段。它目前通过单元测试验证，尚未接入模型生成。手册可以说明如何排查，不能证明此次超时已经发生。返回的是当前手册，并非事件发生时的历史快照。按服务过滤也不代替用户鉴权。
 
+### 根据调查结果生成一份报告
+
+先完成上面的订单告警和 Worker 演示。报告入口只接受故障单 ID。仅在本机用模拟数据演示，当前没有用户鉴权或总费用限额。**每次有效的 POST 都会将本次观测与匹配手册发往 DeepSeek，重复提交可能重复计费。** 日常启动、采样、查询、Worker 轮询和自动化测试均不调用外部模型。
+
+```mermaid
+flowchart LR
+  W[Worker 完成 LangGraph 取证] --> T[(SQLite 已完成任务)]
+  U[值班人员 POST 报告] --> A[FastAPI]
+  A -->|读取确认样本与步骤| T
+  A --> R[按服务和指标检索当前手册]
+  R --> M[共享 InferenceManager]
+  M --> D[DeepSeek]
+  D --> V[检查 JSON 结构与原文]
+  V --> H[返回待审草稿和用量]
+```
+
+**离线练习** 在项目根目录执行下列命令。测试只用临时数据库与模拟 HTTP 传输，不需要密钥。
+
+```powershell
+.\.venv\Scripts\python.exe -B -m pytest -q -W error -p no:cacheprovider tests/test_inference.py tests/test_reports.py
+```
+
+**可选真实调用** 先在本机安全配置 `AIOPS_LLM_API_KEY`，避免在源码和截图中包含它。停止原 API 后，在项目目录的 PowerShell 中启动。示例单价为 2026-12-25 查到的 [DeepSeek Flash 高峰价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，单位为人民币元每百万 Token，使用前请按实际模型和时段核对。
+
+```powershell
+$env:AIOPS_LITE_REPORTS = '1'
+$env:AIOPS_LLM_ENDPOINT = 'https://api.deepseek.com/chat/completions'
+$env:AIOPS_LLM_MODEL = 'deepseek-flash'
+$env:AIOPS_LLM_INPUT_PRICE = '2'
+$env:AIOPS_LLM_CACHED_PRICE = '0.04'
+$env:AIOPS_LLM_OUTPUT_PRICE = '8'
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+在另一个终端把 1 换成已完成调查的故障单 ID。只想看证据时仅运行第一条 GET。
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/incidents/1/task | ConvertTo-Json -Depth 8
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/incidents/1/report | ConvertTo-Json -Depth 8
+```
+
+用完后在启动 API 的终端按 Ctrl+C，执行 `Remove-Item Env:AIOPS_LITE_REPORTS` 再启动即可关闭功能。只设置旧的三个模型变量不会开启报告。显式启用时，校验必填配置和官方端点，配置不合法则阻止启动。
+
+- [推理管理器](app/inference.py) 在 FastAPI 生命周期内共享一个异步 HTTP 客户端和一个信号量。每个 API 进程各自限流。默认 `AIOPS_LLM_CONCURRENCY=2`、`AIOPS_LLM_TIMEOUT=15` 秒、`AIOPS_LLM_TOTAL_TIMEOUT=20` 秒、`AIOPS_LLM_MAX_TOKENS=512`。总时限从进入 generate 算起，包含排队、请求和退避，不含之前的查库与检索。报告零自动重试。管理器仅在显式选择重试时，遇到 429、502、503、504 才最多多试一次。
+- [报告生成](app/reports.py) 使用已保存的确认样本和查询步骤，以及生成时的手册。模型不选择工具或执行修复。返回的 `needs_review` 表示结构、来源和连续引文已核对，假设是否成立及引用是否支持具体建议仍需人审。草稿只在本次响应中返回，任务记录原样保留。报告在租约结束后运行，模型超时不会重新领取任务。
+- `trace.attempts` 分次记录排队毫秒、含排队耗时、请求状态、Token 与估价。输入总量已包含缓存命中量。估价按缓存命中、未命中、输出分别计价后相加。用量或必要价格未知时费用返回 null，不能按零元统计。成功和失败日志只记录故障单 ID、状态和调用统计。超时取消本机等待，无法保证上游没有计费。
+- 关闭功能或手册不可用返回 503。启用后，无此任务返回 404，缺少完整调查或匹配手册返回 409，均不会发模型请求。上游出错、回答截断、草稿格式或引用不符返回 502，超时返回 504。模型阶段失败时查看 `detail.code` 和 `detail.trace`。
+
 ## 升级与回退
+
+**从 v0.10.0 升级到 v0.11.0** 无数据库变更。将已有的 httpx 0.28.1 声明为直接运行依赖，重新执行下方可编辑安装并重启 API。旧任务只有确认样本但没有调查步骤时拒绝生成草稿，保留原记录。回退时切回 v0.10.0 重新安装并重启，数据库继续可用。
 
 **从 v0.9.0 升级到 v0.10.0** 无需迁移业务数据库。切换代码后重新安装当前项目并重启 API，确保安装包中包含 `app/runbook.md`，Python 的 SQLite 支持 FTS5。回退时切回 `v0.9.0` 并重新安装、重启，手册接口随之移除。原调查结果和旧数据库可继续使用。
 
@@ -308,4 +358,4 @@ python -m venv .venv
 
 [手册测试](tests/test_runbook.py) 验证五种指标的检索结果、服务隔离、段落排名、引用核对、异常处理和任务不变性。
 
-参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/013-runbook/verification.txt)。
+参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/014-inference/verification.txt)和[一次真实调用的脱敏记录](versions/014-inference/deepseek-sample.json)。

@@ -1,0 +1,50 @@
+Day 10 | v0.11.0 | 2026-12-25 | base b5e785e
+Tested staged tree before adding this record:
+aa4916106b5a2f7594897a904f126bb6a0c43bbb
+
+Python 3.13.4. Offline regression with temporary SQLite files and HTTP mocks:
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_inference.py tests/test_reports.py tests/test_runbook.py tests/test_investigation.py tests/test_tools.py
+90 passed in 3.40s in the working copy.
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short
+196 passed in 6.97s in the clean export, 196 passed in 7.32s locally.
+The counts overlap. A sandbox run stalled during the asyncio tests. It was
+stopped and the suites above ran in the project virtual environment outside
+the sandbox. No schema changes. FastAPI and installed package both at 0.11.0.
+pip check passed. Wheel built offline. An offline wheel replay reproduced
+the same request body hash, validated draft and cost from the recorded reply.
+
+Separate local simulation: five requests, two slots, 250 ms per request,
+1.5 s total deadline per generate, no retries. Peak 2 active, 0 at exit.
+Request | queue_ms | total_ms | outcome          | estimated CNY (synthetic)
+1       |  0.005   | 266.534  | request_timeout  | unknown
+2       |  0.003   |  30.151  | ok, no usage     | unknown
+3       | 30.013   |  46.677  | ok               | 0.0002816
+4       | 46.669   |  76.751  | ok               | 0.0002816
+5       | 76.761   | 108.100  | ok               | 0.0002816
+Timings are individual observations. Timers can fire after the scheduled
+deadline. No provider requests or charges in the concurrency simulation.
+
+One live report, synthetic orders incident only. See deepseek-sample.json.
+TestClient -> POST two samples -> detection -> Worker -> LangGraph tools ->
+stored task -> POST report -> runbook -> manager -> DeepSeek -> validation.
+The local guard checked the exact simulated data and matched the outgoing
+body to a dry-run hash. The provider call used the official HTTPS endpoint.
+Input allowance for the preflight estimate: 8192 tokens, output capped at 512.
+Estimated allowance 0.02048 CNY under the 0.03 CNY trial target.
+One deepseek-flash generation with thinking disabled. HTTP 200, stop, no retry.
+342 input tokens (0 cache hit) and 184 output tokens. Elapsed 1607.504 ms.
+High-rate estimate (342 * 2 + 184 * 8) / 1000000 = 0.002156 CNY.
+No account balance queried. Actual invoiced amount unknown. Pricing reference:
+https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ (2026-12-25).
+
+Manual review of that response:
+- Confirmed 0.07 and previous 0.06 match the two observations. The latest
+  sample is larger by 0.01. The draft does not establish a sustained trend.
+- Correctly noted no usable latency observation in the related lookup.
+- Correct orders#error_rate source and verbatim text. Checking the denominator,
+  response latency and logs by request ID is supported by the cited method.
+- Names the orders on-call owner and asks for missing evidence. Cause unknown.
+  No specific cause identified. A needs_review draft is not a confirmed diagnosis.
+- No task changes. Incident still open. One model observation only. Tools were
+  selected by the existing local planner. No result here measures autonomous
+  model planning, production incident resolution, or a model success rate.
