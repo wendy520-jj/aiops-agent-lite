@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app import storage, tasks
+from app import runbook, storage, tasks
 from app.incidents import Incident, IncidentQuery
 from app.monitor import Detection, DetectionQuery, SimulationQuery, simulate
 from app.schemas import MetricQuery, MetricSample
@@ -17,7 +17,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.9.0", lifespan=lifespan)
+app = FastAPI(title="AI SRE Agent Lite", version="0.10.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -82,6 +82,18 @@ def get_incident(incident_id: IncidentId) -> Incident:
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
     return incident
+
+
+@app.get("/incidents/{incident_id}/runbook")
+def get_runbook(
+    incident_id: IncidentId, query: Annotated[runbook.RunbookQuery, Query()]
+) -> list[runbook.Passage]:
+    """按故障单所属服务查手册。省略 q 时使用告警指标。"""
+    incident = get_incident(incident_id)
+    try:
+        return runbook.search(incident.service, query.q or incident.metric)
+    except runbook.RunbookUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Runbook unavailable") from exc
 
 
 @app.get("/incidents/{incident_id}/task")

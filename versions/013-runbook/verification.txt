@@ -1,0 +1,35 @@
+Day 9 | v0.10.0 | 2026-12-25
+Base 661a393 (v0.9.0). Staged tree before adding this record:
+c855e196906662389d4ce95b8b08a22989e7d09e
+Exported the staged tree without local study notes. Tests used temporary
+databases. No migration, no new runtime dependencies, no model requests.
+
+Staged source with the project virtual environment:
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_runbook.py tests/test_tools.py tests/test_investigation.py
+57 passed in 1.97s
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short
+163 passed in 5.57s, including the 57 above.
+Local working copy with study notes: 57 passed in 2.23s and 163 passed in 5.43s.
+The ten fixed ranking examples matched the expected first passage. This is a
+regression check on a small simulated manual, not a general retrieval benchmark.
+
+Built the wheel offline from the staged export. Verified both app/runbook.md
+and app/runbook.py match the export. The editable install and FastAPI each
+reported 0.10.0 and pip check reported no broken requirements.
+
+TestClient smoke check from the unpacked wheel in a separate temporary directory:
+POST /metrics for orders error_rate 0.06 and 0.07 at 10:00 and 10:01 UTC.
+POST /detections/run confirmed the incident at 10:01. Incident 1 was open.
+GET /incidents/1/runbook without q returned 200, orders#error_rate.
+GET /incidents/1/runbook?q=下游超时 returned 200, orders#latency_ms.
+GET /incidents/1/runbook?q=对账任务 returned 200, [].
+GET /incidents/1/runbook?service=billing returned 422, extra_forbidden.
+GET /incidents/2/runbook returned 404. The queued task remained unchanged.
+worker.run_once succeeded. Related latency was absent. Previous error_rate
+was 0.06. Remaining query counts were 1 and 0.
+Pointing the manual reader at a missing file returned 503, Runbook unavailable.
+The saved task remained unchanged.
+
+Scope: readers request passages separately from the graph. The citation helper
+checks source membership and exact text only. A search hit cannot establish
+the cause of the incident. No automatic diagnosis or semantic grading here.
