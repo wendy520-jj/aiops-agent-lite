@@ -61,7 +61,9 @@ def init_incidents(db: sqlite3.Connection) -> None:
     """)
 
 
-def record_detection(db: sqlite3.Connection, result: Detection) -> None:
+def record_detection(
+    db: sqlite3.Connection, result: Detection, previous_at: datetime | None = None
+) -> None:
     """按采集顺序处理一次判断，保留同批次内的恢复和复发。"""
     fingerprint = (result.service, result.metric, result.rule_id)
     observed_at = result.observed_at.isoformat(timespec="microseconds")
@@ -77,6 +79,16 @@ def record_detection(db: sqlite3.Connection, result: Detection) -> None:
         # 第一次低值仍处于异常中。只有检测器确认恢复才关闭事件。
         status = "open" if result.abnormal else "resolved"
         resolved_at = None if result.abnormal else observed_at
+        if status == "resolved":
+            # 取检测器实际使用的前一条时间，迟到补录不能改变这对依据。
+            db.execute("""
+                UPDATE effects SET first_low_at = ?, verified_at = ?
+                WHERE verified_at IS NULL AND incident_id IN (
+                    SELECT id FROM incidents
+                    WHERE service = ? AND metric = ? AND rule_id = ? AND status = 'open'
+                )
+            """, (previous_at.isoformat(timespec="microseconds") if previous_at else None,
+                  observed_at, *fingerprint))
         cursor = db.execute("""
             UPDATE incidents SET last_observed_at = ?, status = ?, resolved_at = ?
             WHERE service = ? AND metric = ? AND rule_id = ? AND status = 'open'

@@ -1,0 +1,23 @@
+Day 12 | v0.13.0 | 2026-12-27 | base 4ae8ba1
+Windows, Python 3.13.4, SQLite 3.49.1. Package and API both 0.13.0. pip check passed.
+Clean staged export before adding this record: ffa8e5e3d846bba897faac642019cade468f2d4b
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_remediation.py tests/test_recovery.py tests/test_incidents.py tests/test_tasks.py tests/test_monitor.py
+81 passed in 12.06s.
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short
+227 passed in 20.79s including focused tests. Temporary SQLite files, no real model calls.
+
+Upgrade, replay and restore using a separate temporary database:
+- v0.12.0 TestClient sent two orders_error_rate batches. Separate Worker succeeded.
+- Backed up via sqlite3.Connection.backup. Ran v0.13.0 init_db twice.
+  All previous table rows unchanged: 10 samples, 1 state, 1 incident, 1 task.
+- Local CLI request 1 -> approval 1. execute 1 before approval rejected, exit 1.
+- approve 1 then execute 1 twice -> effect 1 at 2026-12-27T11:35:58.586041+00:00
+  both times. First receipt replayed=false, second replayed=true. Exit 0.
+- Two subsequent normal simulation batches with detection: open, then resolved.
+  GET /incidents/1/remediation returned effect 1 and orders error_rate 0.01
+  at 11:35:59.807074 UTC and 0.01 at 11:35:59.830234 UTC.
+- SQLite integrity and foreign key checks passed. Restored backup in a separate
+  folder. v0.12.0 read the original open incident and succeeded task.
+
+The fixed action only records a simulation. No external service was restarted.
+This validates the recovery rule, not a causal effect or model diagnosis.

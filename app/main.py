@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app import reports, runbook, storage, tasks
+from app import remediation, reports, runbook, storage, tasks
 from app.incidents import Incident, IncidentQuery
 from app.inference import InferenceError, InferenceManager, ModelConfig
 from app.monitor import Detection, DetectionQuery, SimulationQuery, simulate
@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
             app.state.inference = None
 
 
-app = FastAPI(title="AI SRE Agent Lite", version="0.12.0", lifespan=lifespan)
+app = FastAPI(title="AI SRE Agent Lite", version="0.13.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -121,6 +121,13 @@ def get_task(incident_id: IncidentId) -> tasks.Task:
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return task
+
+
+@app.get("/incidents/{incident_id}/remediation")
+def get_remediation(incident_id: IncidentId) -> dict:
+    """只读查看人工决策、首次模拟操作和恢复依据。"""
+    get_incident(incident_id)
+    return remediation.history(incident_id)
 
 
 @app.post("/incidents/{incident_id}/report")

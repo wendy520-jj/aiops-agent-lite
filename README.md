@@ -1,6 +1,6 @@
 # AI SRE Agent Lite
 
-用模拟监控数据学习故障检测、调查、审批和恢复验证。v0.12.0 支持手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。独立 Worker 使用 LangGraph 和本地规则选择只读工具，保存调查结果。值班人员可查阅手册，也可在调查完成后单独请求 DeepSeek 生成待审报告。模型调用默认关闭，当前没有定时采集。
+用模拟监控数据学习故障检测、调查、审批和恢复验证。v0.13.0 支持手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。独立 Worker 使用 LangGraph 和本地规则选择只读工具，保存调查结果。值班人员可查阅手册，也可在调查完成后单独请求 DeepSeek 生成待审报告。操作员可通过本机命令行审批模拟重启，再用后续观测验证恢复。模型调用默认关闭，当前没有定时采集。
 
 ## 交付进度
 
@@ -17,7 +17,7 @@
 | 已验证 | 手册检索 | 按故障单限定服务，返回带来源的原文，区分查空与检索不可用 |
 | 已验证 | 推理管理与报告草稿 | 记录排队、耗时、用量和估算费用，限制并发与等待，核验手册引用 |
 | 已验证 | 记忆与只读工具沙箱 | 同指纹历史最多三张，补查在限时只读子进程执行 |
-| 待开发 | 审批、模拟修复和恢复 | 未批准不能执行，重复操作不重复生效，凭后续样本验证恢复 |
+| 已验证 | 审批、模拟修复和恢复 | 未批准不能执行，重复操作不重复生效，凭后续样本验证恢复 |
 | 待开发 | 对照评测和最终演示 | 同一批案例比较固定流程和动态调查，保留失败记录和复现步骤 |
 
 ## 动手运行
@@ -315,7 +315,63 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/incidents/1/report | C
 - `trace.attempts` 分次记录排队毫秒、含排队耗时、请求状态、Token 与估价。输入总量已包含缓存命中量。估价按缓存命中、未命中、输出分别计价后相加。用量或必要价格未知时费用返回 null，不能按零元统计。成功和失败日志只记录故障单 ID、状态和调用统计。超时取消本机等待，无法保证上游没有计费。
 - 关闭功能或手册不可用返回 503。启用后，无此任务返回 404，缺少完整调查或匹配手册返回 409，均不会发模型请求。上游出错、回答截断、草稿格式或引用不符返回 502，超时返回 504。模型阶段失败时查看 `detail.code` 和 `detail.trace`。
 
+## 人工审批、模拟执行和恢复依据
+
+[本机操作入口](app/remediation.py) 只支持固定动作 `simulate_restart`。操作只在 SQLite 记录一次模拟效果，不重启服务、不运行外部命令、不修改观测。HTTP 只提供 `GET /incidents/{incident_id}/remediation` 查看处置记录。模型没有审批工具，不要求付费生成报告。操作员以本机文件访问权限为信任边界，未实现企业身份认证或双人审批。
+
+```mermaid
+flowchart LR
+    A[故障仍 open 且调查已成功] --> B[本机申请]
+    B --> C[人工批准]
+    B --> D[拒绝]
+    C --> E[执行前撤销]
+    C --> F[事务复查并写一次模拟效果]
+    F --> G[事件仍 open]
+    G --> H[只检测效果之后的新样本]
+    H --> I[连续满足恢复规则]
+    I --> J[保存两条依据并关闭事件]
+```
+
+接着上文的 Worker 示例，在同一终端执行。先看调查内容和申请返回的服务、动作、审批编号，再决定是否运行下一段。此演示会向当前数据库写入处置和恢复记录。
+
+```powershell
+$python = ".\.venv\Scripts\python.exe"
+$incidentId = $event[0].id
+Invoke-RestMethod -Uri "$base/incidents/$incidentId/task" | ConvertTo-Json -Depth 8
+$ticket = & $python -m app.remediation request $incidentId | ConvertFrom-Json
+$ticket
+```
+
+确认正确后使用 `approval_id`。申请用故障单编号，后续操作用审批单编号，两者可能不同。要拒绝申请用 `reject`，批准后执行前撤销用 `revoke`。
+
+```powershell
+& $python -m app.remediation approve $ticket.approval_id
+& $python -m app.remediation execute $ticket.approval_id
+& $python -m app.remediation execute $ticket.approval_id
+Invoke-RestMethod -Uri "$base/incidents/$incidentId/remediation" | ConvertTo-Json -Depth 6
+```
+
+第一次写入效果，第二次返回相同编号与时间并带 `replayed=true`。重复领取回执没有新效果。申请起 15 分钟内可批准和首次执行。每次复查事件仍开放、原调查成功、证据与确认样本和规则相符、任务快照未变。审批记录保留人的原决定，到期或事件恢复后不能继续操作。执行前若有尚未处理的同一指标样本，先按采样时间完成检测再试。不同审批单竞争同一事件，只有首张执行成功。
+
+```powershell
+1..2 | ForEach-Object {
+    $null = Invoke-RestMethod -Method Post -Uri "$base/metrics/simulate?service=$service&scenario=normal"
+    $null = Invoke-RestMethod -Method Post -Uri "$base/detections/run?service=$service"
+    (Invoke-RestMethod -Uri "$base/incidents/$incidentId").status
+}
+Invoke-RestMethod -Uri "$base/incidents/$incidentId/remediation" | ConvertTo-Json -Depth 6
+```
+
+错误率示例第一次低于 3% 仍为 `open`，第二次才为 `resolved`。两次间隔至多 5 分钟。两条样本必须属于同一服务、同一指标，且采集时间严格晚于首次模拟效果。确认恢复后 `effect.samples` 读出两条实际依据，进度、关闭事件和验证时间一起提交。无模拟效果时仍按原规则自然恢复。恢复证明观测满足规则，无法单凭时间先后认定因果。
+
 ## 升级与回退
+
+**从 v0.12.0 升级到 v0.13.0**
+
+1. 停止 API、Worker 和本机操作。按下方备份说明保存 `aiops-lite.db`，保留旧版本及辅助文件。
+2. 在原工作目录切换新版本，执行 `.\.venv\Scripts\python.exe -m pip install --no-deps -e .` 更新已安装包的版本信息。启动时在同一事务内新增 `approvals` 和 `effects` 两张表，无需手动 SQL。重复启动不补造审批。没有确认时间或缺少完整调查的旧单保留查询功能，不能申请模拟重启。
+3. 若升级失败，先停机，单独保留现场库与辅助文件。用 `v0.12.0` 和升级前备份的副本恢复，核对样本、检测进度、事件和任务。新旧版本不可混跑，旧版不会识别效果时间。回退后需单独核对备份之后的增量数据。
+
 
 **从 v0.11.0 升级到 v0.12.0** 停止 API 和 Worker，备份数据库再同步升级两者。表结构不变，旧调查未保存历史时读作空列表。回退可切回 v0.11.0，旧版读取任务时忽略新增字段。若要精确恢复升级前的数据，在停机状态下恢复备份。
 

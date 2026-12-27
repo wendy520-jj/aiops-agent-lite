@@ -43,6 +43,7 @@ def init_db() -> None:
         )
         init_incidents(db)
         init_tasks(db)
+        init_remediation(db)
         db.commit()
 
 
@@ -71,6 +72,41 @@ def init_tasks(db: sqlite3.Connection) -> None:
         INSERT INTO tasks (incident_id)
         SELECT id FROM incidents WHERE status = 'open' AND opened_at IS NOT NULL
         ON CONFLICT (incident_id) DO NOTHING
+    """)
+
+
+def init_remediation(db: sqlite3.Connection) -> None:
+    """只能模拟一种动作。一个故障可有多张审批单，但只允许一次效果。"""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS approvals (
+            id INTEGER PRIMARY KEY,
+            incident_id INTEGER NOT NULL REFERENCES tasks(incident_id),
+            action TEXT NOT NULL DEFAULT 'simulate_restart' CHECK (action = 'simulate_restart'),
+            context_hash TEXT NOT NULL,
+            requested_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL CHECK (expires_at > requested_at),
+            decision TEXT NOT NULL DEFAULT 'pending'
+                CHECK (decision IN ('pending','approved','rejected','revoked')),
+            decided_at TEXT,
+            revoked_at TEXT,
+            CHECK ((decision = 'pending') = (decided_at IS NULL)),
+            CHECK ((decision = 'revoked') = (revoked_at IS NOT NULL)),
+            UNIQUE (incident_id, id)
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS effects (
+            id INTEGER PRIMARY KEY,
+            incident_id INTEGER NOT NULL UNIQUE,
+            approval_id INTEGER NOT NULL,
+            performed_at TEXT NOT NULL,
+            first_low_at TEXT,
+            verified_at TEXT,
+            FOREIGN KEY (incident_id, approval_id) REFERENCES approvals(incident_id, id),
+            CHECK ((first_low_at IS NULL AND verified_at IS NULL) OR
+                   (first_low_at IS NOT NULL AND verified_at IS NOT NULL
+                    AND performed_at < first_low_at AND first_low_at < verified_at))
+        )
     """)
 
 
@@ -175,6 +211,14 @@ def detect_pending(query: DetectionQuery) -> list[Detection]:
             # 首次检测从最早的样本开始。之后只处理严格晚于上次进度的采样。
             last_time, abnormal, streak = state or ("", False, 0)
             previous_at = datetime.fromisoformat(last_time) if last_time else None
+            if abnormal:
+                effect = db.execute("""
+                    SELECT e.performed_at FROM incidents i JOIN effects e ON e.incident_id = i.id
+                    WHERE i.service = ? AND i.metric = ? AND i.rule_id = ? AND i.status = 'open'
+                """, key).fetchone()
+                if effect and last_time <= effect[0]:
+                    # 效果前的一次低值不能和效果后的样本凑成连续恢复。
+                    last_time, streak, previous_at = effect[0], 0, None
             states[metric] = (bool(abnormal), streak, previous_at)
             rows.extend(db.execute(
                 """
@@ -193,7 +237,7 @@ def detect_pending(query: DetectionQuery) -> list[Detection]:
             sample = MetricSample.model_validate(dict(row))
             abnormal, streak, previous_at = states[sample.metric]
             result = evaluate(sample, abnormal, streak, previous_at)
-            record_detection(db, result)
+            record_detection(db, result, previous_at)
             results.append(result)
             states[sample.metric] = (result.abnormal, result.streak, sample.observed_at)
             latest[sample.metric] = result
