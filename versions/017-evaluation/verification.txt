@@ -1,0 +1,15 @@
+Day 13 | v0.14.0 | 2026-12-27 | base 4f0e358
+Clean staged tree before this log: 3dc3d078c75790d81ee444247bac0c7fee06ad94
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_evaluation.py tests/test_investigation.py tests/test_reports.py tests/test_tools.py tests/test_runbook.py
+81 passed in 9.72s.
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short
+235 passed in 23.10s including focused tests.
+
+python -B -X utf8 -m evaluation --prepare --output <new-directory>
+24 cases x 2 policies. All 48 offline gates matched, including 4 intended
+Worker failures and 4 missing runbooks. The 20 ordinary cases per group used
+40 fixed and 30 dynamic lookups and obtained 30 vs 20 available observations.
+No model calls. Forty offline requests of 1359-1810 bytes. Ten identical pairs.
+Windows requests.jsonl SHA-256 (includes CRLF line endings):
+79c189d30fd0a0b7c2a02c5880cc3002ba9ec8f81fc846ca1df1d49d3f1a9eae
+The bytes of each HTTP request body are checked separately at dispatch.
