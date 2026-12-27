@@ -1,0 +1,11 @@
+Day 11 | v0.12.0 | 2026-12-27 | base ceeeb36
+Windows, project virtual environment. All tests used temporary SQLite files.
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_sandbox.py tests/test_investigation.py tests/test_tools.py tests/test_reports.py
+62 passed in 7.84s.
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short
+207 passed in 13.89s. Includes the focused tests.
+
+History scope, cutoff, limit, persistence, old payloads and report inputs checked.
+Actual read-only child processes, timeout while locked, recovery after timeout,
+invalid output handling and write rejection checked. Fixed trusted queries only.
+No schema changes. Mock HTTP transport only. No paid model calls.

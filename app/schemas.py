@@ -87,6 +87,15 @@ class QueryStep(BaseModel):
     remaining: int = Field(ge=0)
 
 
+class PastIncident(BaseModel):
+    """只保留可回查的历史事实，排除模型草稿和自由文本。"""
+
+    id: int
+    opened_at: datetime
+    resolved_at: datetime
+
+
 class Investigation(BaseModel):
     steps: list[QueryStep]
     stop_reason: Literal["finished", "budget_exhausted"]
+    history: list[PastIncident] = Field(default_factory=list, max_length=3)

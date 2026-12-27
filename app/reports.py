@@ -42,8 +42,12 @@ async def generate_report(task: Task, hits: list[runbook.Passage], manager: Infe
         "steps": [step.model_dump(mode="json") for step in task.investigation.steps],
         "runbook": [p.model_dump() for p in hits],
     }
+    instructions = INSTRUCTIONS
+    if task.investigation.history:
+        context["history"] = [item.model_dump(mode="json") for item in task.investigation.history]
+        instructions += "\nhistory 只记录同类历史故障的起止时间，不能用作本次观测、基线、根因或手册引用。"
     messages = [
-        {"role": "system", "content": INSTRUCTIONS},
+        {"role": "system", "content": instructions},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
     ]
     content, trace = await manager.generate(messages, retry=False)

@@ -161,3 +161,24 @@ def test_timeout_returns_504_and_missing_usage_is_not_zero(provider):
         assert response.status_code == 200
         attempt, = response.json()["trace"]["attempts"]
         assert attempt["usage"] is None and attempt["estimated_cny"] is None
+
+
+def test_recurrence_sends_only_history_ids_and_times_separately_from_evidence(provider):
+    with TestClient(app) as client:
+        queue(client)
+        for minute, value in enumerate([0.01, 0.02, 0.09, 0.11], start=2):
+            response = client.post("/metrics", json={
+                "service": "orders", "metric": "error_rate", "value": value,
+                "observed_at": f"2020-01-01T10:0{minute}:00Z",
+            })
+            assert response.status_code == 201
+        assert client.post("/detections/run", params={"service": "orders"}).status_code == 200
+        assert worker.run_once() == worker.run_once() == "succeeded"
+        saved = client.get("/incidents/2/task").json()["investigation"]["history"]
+        assert saved == [{"id": 1, "opened_at": "2020-01-01T10:01:00Z", "resolved_at": "2020-01-01T10:03:00Z"}]
+        assert client.post("/incidents/2/report").status_code == 200
+
+    messages = json.loads(provider.call_args.args[0].content)["messages"]
+    context = json.loads(messages[1]["content"])
+    assert context["alert"]["value"] == 0.11
+    assert context["history"] == saved and "history" in messages[0]["content"]

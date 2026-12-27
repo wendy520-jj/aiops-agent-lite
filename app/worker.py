@@ -34,6 +34,7 @@ def run_once() -> str:
     try:
         evidence = collect_evidence(claim.incident_id)
         investigation = investigate(evidence)
+        investigation.history = storage.recall_history(claim.incident_id)
     except Exception as exc:
         saved = tasks.finish(claim, error=type(exc).__name__)
         return "failed" if saved else "discarded"

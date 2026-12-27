@@ -5,9 +5,10 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app import sandbox
 from app.incidents import Incident, IncidentQuery, init_incidents, record_detection
 from app.monitor import RULES, Detection, DetectionQuery, evaluate
-from app.schemas import MetricName, MetricQuery, MetricSample
+from app.schemas import MetricName, MetricQuery, MetricSample, PastIncident
 
 DB_PATH = Path("aiops-lite.db")
 
@@ -129,18 +130,26 @@ def lookup_sample(
     anchor: MetricSample, metric: MetricName, *, previous: bool
 ) -> MetricSample | None:
     """限定在告警服务。只取确认时刻的观测，或严格早于它的最近一条。"""
-    sql = """
-        SELECT service, metric, observed_at, value FROM metric_samples
-        WHERE service = ? AND metric = ?
-    """
-    if previous:
-        sql += " AND observed_at < ? ORDER BY observed_at DESC LIMIT 1"
-    else:
-        sql += " AND observed_at = ?"
+    row = sandbox.lookup(
+        DB_PATH, anchor.service, metric, _timestamp(anchor.observed_at), previous=previous
+    )
+    return MetricSample.model_validate(row) if row is not None else None
+
+
+def recall_history(incident_id: int) -> list[PastIncident]:
+    """本次故障确认之前已恢复的同指纹事件，最近三次。"""
     with closing(sqlite3.connect(DB_PATH)) as db:
         db.row_factory = sqlite3.Row
-        row = db.execute(sql, (anchor.service, metric, _timestamp(anchor.observed_at))).fetchone()
-    return MetricSample.model_validate(dict(row)) if row is not None else None
+        rows = db.execute("""
+            SELECT past.id, past.opened_at, past.resolved_at
+            FROM incidents AS current JOIN incidents AS past
+              ON past.service = current.service AND past.metric = current.metric
+             AND past.rule_id = current.rule_id
+            WHERE current.id = ? AND past.status = 'resolved'
+              AND past.opened_at IS NOT NULL AND past.resolved_at < current.opened_at
+            ORDER BY past.resolved_at DESC, past.id DESC LIMIT 3
+        """, (incident_id,)).fetchall()
+    return [PastIncident.model_validate(dict(row)) for row in rows]
 
 
 def detect_pending(query: DetectionQuery) -> list[Detection]:

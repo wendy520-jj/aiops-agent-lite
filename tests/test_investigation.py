@@ -39,6 +39,7 @@ def test_same_time_sample_ends_search_and_survives_restart(queued):
                 "sample": latency.model_dump(mode="json"), "remaining": 1,
             }],
             "stop_reason": "finished",
+            "history": [],
         }
         assert client.get(f"/incidents/{queued}").json()["status"] == "open"
 
@@ -134,3 +135,39 @@ def test_upgrade_preserves_old_evidence_without_fabricating_steps(queued):
     assert task.status == "succeeded" and task.evidence == sample
     assert task.investigation is None
     assert worker.run_once() == "idle"
+
+
+def test_history_is_bounded_scoped_and_frozen_at_investigation(queued):
+    with closing(sqlite3.connect(storage.DB_PATH)) as db:
+        original = storage.get_incident(1)
+        def past(second, service="orders", metric="error_rate", rule=original.rule_id):
+            end = point(second, 0).observed_at.isoformat(timespec="microseconds")
+            start = point(second - 1, 0).observed_at.isoformat(timespec="microseconds")
+            db.execute("""
+                INSERT INTO incidents
+                    (service, metric, rule_id, status, opened_at, last_observed_at, resolved_at)
+                VALUES (?, ?, ?, 'resolved', ?, ?, ?)
+            """, (service, metric, rule, start, end, end))
+
+        for second in (5, 10, 20, 30):
+            past(second)
+        past(40, service="billing")
+        past(41, metric="latency_ms")
+        past(42, rule="legacy")
+        past(60)
+        past(61)
+        db.commit()
+        assert worker.run_once() == "succeeded"
+        past(50)
+        db.commit()
+
+    assert [p.id for p in storage.recall_history(1)] == [11, 5, 4]
+    assert [p.id for p in tasks.get_task(1).investigation.history] == [5, 4, 3]
+    assert storage.recall_history(999) == []
+
+
+def test_legacy_investigation_without_history_still_loads(queued):
+    with closing(sqlite3.connect(storage.DB_PATH)) as db:
+        db.execute("""UPDATE tasks SET investigation = '{"steps":[],"stop_reason":"finished"}'""")
+        db.commit()
+    assert tasks.get_task(1).investigation.history == []
