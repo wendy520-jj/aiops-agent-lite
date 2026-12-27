@@ -1,6 +1,64 @@
 # AI SRE Agent Lite
 
-用模拟监控数据学习故障检测、调查、审批和恢复验证。v0.14.0 支持手动提交或模拟采样、查询历史、检测五种指标，并跟踪每次故障从确认到恢复的过程。独立 Worker 使用 LangGraph 和本地规则选择只读工具，保存调查结果。值班人员可查阅手册，也可在调查完成后单独请求 DeepSeek 生成待审报告。操作员可通过本机命令行审批模拟重启，再用后续观测验证恢复。模型调用默认关闭，当前没有定时采集。
+一个面向值班工程师的单机故障调查助手。以订单错误率告警为例，系统保留异常确认时的样本，查询同时刻的延迟，查不到就回查前一次错误率。值班人员可以核对手册来源、查看同类故障、申请模拟处置，再用新观测验证恢复。
+
+**v1.0.0** · Python 3.11+ · FastAPI · SQLite · LangGraph · 可选 DeepSeek 报告
+
+## 一键离线演示
+
+先按[安装步骤](#从新目录安装)安装含 dev 的依赖。在仓库根目录运行下面的命令，无需密钥、常驻服务或 GPU。
+
+```powershell
+.\.venv\Scripts\python.exe -B -m app.demo
+```
+
+演示在临时 SQLite 中运行真实 API、检测器和 Worker。首次故障查到 420ms，随后自然恢复。复发时查空，改查前一次 9% 的错误率，再显示历史单和手册原文。脚本代操作员先拒绝一张申请、再批准另一张，重复执行只留一个模拟效果。两次新的低值让事件依次显示 `open`、`resolved`。退出后清理临时库，不发模型请求。
+
+## 架构与数据
+
+```mermaid
+flowchart TD
+    A[FastAPI 手动采样与检测] --> B[(SQLite)]
+    B --> C[Worker 按租约领任务]
+    C --> D[LangGraph 规则选择下一步]
+    D --> E[只读子进程查询观测]
+    E --> D
+    D --> F[保存调查步骤与历史快照]
+    F --> B
+    F --> G[按需生成待审报告]
+    H[FTS5 手册检索] --> G
+    G --> I[异步推理与原文校验]
+    F --> J[操作员在本机复核并审批]
+    J --> K[幂等模拟执行]
+    K --> B
+    A --> L[只用执行后样本验证恢复]
+    L --> B
+```
+
+| 数据 | 如何关联 |
+| --- | --- |
+| `metric_samples` | 服务、指标、采样时间唯一，保留原始值 |
+| `detection_state` | 每个服务、指标、规则一行检测进度，含连续计数 |
+| `incidents` | 同指纹只允许一个活动事件，恢复后可用新 ID 复发 |
+| `tasks` | 按故障单 ID 唯一，保存领取次数、租约、确认样本及调查 JSON |
+| `approvals`、`effects` | 一张事件可申请多次，固定动作最多生效一次，保留审批 ID 和两条恢复观测的时间 |
+
+**边界**　运行环境为模拟服务，采样与检测需触发。图中由规则选工具。模型只生成待审建议，没有批准或执行权限。只读子进程仅运行固定查询。审批信任本机操作员。模拟执行不会重启真实服务。
+
+## 对照结果
+
+[24 个预设案例](evaluation/README.md)分别运行两组策略。20 个常规案例中，固定组补查 40 次，动态组补查 30 次。后者少取 10 个时间对照点。每组另有 4 个负对照，均按预期拦截。
+
+[40 份真实报告及失败复核](versions/018-release/RESULTS.md) 中，全部通过结构和引文原文检查，满足交接草稿标准的有固定组 16/20、动态组 14/20。这个小样本不能证明策略优劣，也没有真实根因标签来测量确诊率。
+
+```powershell
+# 本地重新运行 48 次调查
+.\.venv\Scripts\python.exe -B -m evaluation
+# 核对归档、证据与评分并计算成绩
+.\.venv\Scripts\python.exe -B -m evaluation.audit
+# 按请求体摘要匹配，离线回放 40 份已保存响应
+.\.venv\Scripts\python.exe -B -m evaluation --replay versions/018-release/reports.jsonl
+```
 
 ## 交付进度
 
@@ -19,11 +77,7 @@
 | 已验证 | 记忆与只读工具沙箱 | 同指纹历史最多三张，补查在限时只读子进程执行 |
 | 已验证 | 审批、模拟修复和恢复 | 未批准不能执行，重复操作不重复生效，凭后续样本验证恢复 |
 | 已验证 | [离线调查对照](evaluation/README.md) | 24 个案例分别运行固定策略与按结果换查的规则策略，保留失败与负对照 |
-| 待开发 | 一键演示与报告分析 | 展示真实处理过程、保存模型结果和复现步骤 |
-
-## 本地调查对照
-
-从项目根目录运行 `.\.venv\Scripts\python.exe -B -m evaluation`。这条命令用临时数据库重跑两种策略，不需要密钥。查看[案例、口径和复现说明](evaluation/README.md)。
+| 已验证 | 一键演示与报告分析 | 展示真实处理过程、保存模型结果和复现步骤 |
 
 ## 动手运行
 
@@ -371,6 +425,8 @@ Invoke-RestMethod -Uri "$base/incidents/$incidentId/remediation" | ConvertTo-Jso
 
 ## 升级与回退
 
+**v0.13.0 → v0.14.0 → v1.0.0** 这两次发布没有修改表结构。更新代码后在原目录重新安装含 dev 的依赖并重启 API 和 Worker。正式库不参与演示、评测、成绩核算或回放。回退时停机、备份数据库和辅助文件，切回对应标签并恢复原包版本。从更早版本首次升级时，先查看下方相应迁移说明。
+
 **从 v0.12.0 升级到 v0.13.0**
 
 1. 停止 API、Worker 和本机操作。按下方备份说明保存 `aiops-lite.db`，保留旧版本及辅助文件。
@@ -429,4 +485,4 @@ python -m venv .venv
 
 [手册测试](tests/test_runbook.py) 验证五种指标的检索结果、服务隔离、段落排名、引用核对、异常处理和任务不变性。
 
-参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。本版本的运行结果见[验收记录](versions/014-inference/verification.txt)和[一次真实调用的脱敏记录](versions/014-inference/deepseek-sample.json)。
+参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。早期的[单次报告记录](versions/014-inference/deepseek-sample.json)独立保留。当前版本见[验收记录](versions/018-release/verification.txt)和[批次报告](versions/018-release/RESULTS.md)。

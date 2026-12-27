@@ -1,0 +1,26 @@
+v1.0.0 | 2026-12-27 | Windows | Python 3.13.4 | base 5c87fce
+Frozen evaluation ran from the v0.14.0 app and evaluation code after offline checks.
+40 preflight request digests verified at dispatch. 40 HTTP 200 responses, stop,
+no retries. 14,488 input + 6,673 output tokens. Estimated at peak CNY 0.0785968.
+No account invoice accessed. Raw report text and model IDs are in reports.jsonl.
+Only simulated evidence was sent. No request headers stored.
+
+Tested clean staged tree 73cb0bf2d51dc3d35789b7e426637a40e7f80896
+before final paired-count wording and this verification log.
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_demo.py tests/test_evaluation.py tests/test_audit.py
+12 passed in 3.47s.
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short
+239 passed in 23.95s on clean export; 239 passed in 23.08s on local workspace.
+pip check passed. Editable package and FastAPI version 1.0.0.
+
+python -B -m app.demo
+Exit 0. First incident 7%, latency 420ms, natural recovery. Second incident
+11%, related empty, previous 9%, history #1. Rejected ticket blocked.
+Approved ticket executed twice, effect #1 both times. Two new values 2% and
+1% -> open then resolved. No external restart. No production database created.
+python -B -m evaluation.audit
+Exit 0. Fixed 16/20, dynamic 14/20. Review decisions are not ground truth.
+python -B -m evaluation --replay versions/018-release/reports.jsonl
+Exit 0. Offline replay matched all 40 report requests, replies and validators.
+No provider requests on replay. No manual scores changed by replay.
+No schema changes from v0.13.0. Results and limitations in RESULTS.md.
