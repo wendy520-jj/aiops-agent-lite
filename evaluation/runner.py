@@ -17,7 +17,7 @@ def fixed_plan(state):
 GRAPHS = {"fixed": investigation.build_graph(fixed_plan), "dynamic": investigation.investigation_graph}
 
 
-def investigate(case: Case, policy: str) -> dict:
+def investigate(case: Case, policy: str, *, graph=None) -> dict:
     calls = []
     original = storage.lookup_sample
 
@@ -37,7 +37,8 @@ def investigate(case: Case, policy: str) -> dict:
         storage.detect_pending(DetectionQuery(service=case.service, metric=case.metric))
         if case.repeat:
             tasks.cancel(1)  # 只评估复发的任务
-        with patch.object(investigation, "investigation_graph", GRAPHS[policy]), \
+        selected = GRAPHS[policy] if graph is None else graph
+        with patch.object(investigation, "investigation_graph", selected), \
                 patch.object(storage, "lookup_sample", observe):
             start = perf_counter()
             outcome = worker.run_once()

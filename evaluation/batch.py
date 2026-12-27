@@ -55,7 +55,7 @@ def select_jobs(rows):
     return jobs
 
 
-def guard(request, expected_sha, number):
+def guard(request, expected_sha, number, *, max_tokens=512):
     digest = sha256(request.content).hexdigest()
     if not 1 <= number <= MAX_CALLS or number * RESERVE > CAP:
         raise ValueError("Batch budget exhausted")
@@ -64,7 +64,7 @@ def guard(request, expected_sha, number):
     if expected_sha is not None and digest != expected_sha:
         raise ValueError("Request differs from frozen input")
     body = json.loads(request.content)
-    if (body["model"] != MODEL or body["max_tokens"] != 512 or body["stream"]
+    if (body["model"] != MODEL or not 1 <= max_tokens <= 512 or body["max_tokens"] != max_tokens or body["stream"]
             or body["thinking"] != {"type": "disabled"}):
         raise ValueError("Unexpected request settings")
     return digest

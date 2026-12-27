@@ -11,7 +11,7 @@ from evaluation.runner import run_cases
 
 def summarize(rows):
     summary = {}
-    for policy in ("fixed", "dynamic"):
+    for policy in dict.fromkeys(r["policy"] for r in rows):
         group = [r for r in rows if r["policy"] == policy]
         main = [r for r in group if not r["score"]["control"]]
         controls = [r for r in group if r["score"]["control"]]
