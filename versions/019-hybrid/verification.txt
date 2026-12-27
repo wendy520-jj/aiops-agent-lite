@@ -1,0 +1,20 @@
+v1.1.0 | 2026-12-27 | Windows | Python 3.13.4 | base b2a910a
+Frozen code 9a3846c2b6fc2502edd4321a68e7d86025ae1388
+Git tree 2ea3f158e3109f41cc2c9e633d60f32a7e786ec0
+Only documentation and results were added after the freeze.
+
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short tests/test_hybrid.py tests/test_evaluation.py
+21 passed in 3.78s on the clean export.
+python -B -X utf8 -m pytest -q -W error -p no:cacheprovider --tb=short
+252 passed in 25.80s on the clean export. 252 passed in 25.73s in the workspace.
+pip check passed. Editable package and FastAPI app version 1.1.0.
+
+Offline preflight: 72 investigations, 23 mock decisions, 829-949 request bytes.
+All 72 matched on offline replay. Mock decisions excluded from live results.
+One live comparison, 72 tasks. 23 planner calls, 0 retries, no new report calls.
+Original CRLF JSONL SHA-256 83fc461db7c6ad5f0db9de8af2354957de9c4daf5aa573030ec5e0c5be58ea59
+Git LF JSONL SHA-256 a074fa9b1684f1103e9bb5ca9c53383a6c39c2a6f1b8d98783c1dfbd8bd2342f
+Identical parsed records. Request bodies and filtered replies only, no headers.
+python -B -m evaluation.hybrid --replay versions/019-hybrid/tasks.jsonl
+Exit 0. All 72 matched. The two insufficient-evidence results (L03, D04) are retained.
+Time and cost are taken from the live run, not the replay.

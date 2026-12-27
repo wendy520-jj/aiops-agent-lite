@@ -2,7 +2,7 @@
 
 一个面向值班工程师的单机故障调查助手。以订单错误率告警为例，系统保留异常确认时的样本，查询同时刻的延迟，查不到就回查前一次错误率。值班人员可以核对手册来源、查看同类故障、申请模拟处置，再用新观测验证恢复。
 
-**v1.0.0** · Python 3.11+ · FastAPI · SQLite · LangGraph · 可选 DeepSeek 报告
+**v1.1.0** · Python 3.11+ · FastAPI · SQLite · LangGraph · 可选 DeepSeek 报告
 
 ## 一键离线演示
 
@@ -43,9 +43,18 @@ flowchart TD
 | `tasks` | 按故障单 ID 唯一，保存领取次数、租约、确认样本及调查 JSON |
 | `approvals`、`effects` | 一张事件可申请多次，固定动作最多生效一次，保留审批 ID 和两条恢复观测的时间 |
 
-**边界**　运行环境为模拟服务，采样与检测需触发。图中由规则选工具。模型只生成待审建议，没有批准或执行权限。只读子进程仅运行固定查询。审批信任本机操作员。模拟执行不会重启真实服务。
+**边界**　运行环境为模拟服务，采样与检测需触发。默认 Worker 由规则选工具，报告接口按需调用模型。独立的[混合规划实验](app/planner.py)允许模型决定是否回查前值。模型没有批准或执行权限。只读子进程仅运行固定查询。审批信任本机操作员。模拟执行不会重启真实服务。
 
 ## 对照结果
+
+**v1.1 调查实验**　[三组各 24 例的原始记录与分析](versions/019-hybrid/RESULTS.md)。三组先查相关指标。固定组总会回查前值，规则组只在查空时回查，混合组把第二步交给模型。20 个常规案例中，混合组取回 28/30 条补充观测，却在两次查空后直接结束，取证合格 18/20。默认策略保持不变。
+
+```powershell
+# 离线重做三组调查，混合组使用保存的回答，不需要模型密钥
+.\.venv\Scripts\python.exe -B -m evaluation.hybrid --replay versions/019-hybrid/tasks.jsonl
+```
+
+**v1.0 调查与报告实验**
 
 [24 个预设案例](evaluation/README.md)分别运行两组策略。20 个常规案例中，固定组补查 40 次，动态组补查 30 次。后者少取 10 个时间对照点。每组另有 4 个负对照，均按预期拦截。
 
@@ -425,6 +434,8 @@ Invoke-RestMethod -Uri "$base/incidents/$incidentId/remediation" | ConvertTo-Jso
 
 ## 升级与回退
 
+**v1.0.0 → v1.1.0** 新增独立的规划对照入口，无新依赖、数据库迁移或默认行为变更。可直接使用原数据库。回退到 `v1.0.0` 时恢复对应代码与包版本即可。
+
 **v0.13.0 → v0.14.0 → v1.0.0** 这两次发布没有修改表结构。更新代码后在原目录重新安装含 dev 的依赖并重启 API 和 Worker。正式库不参与演示、评测、成绩核算或回放。回退时停机、备份数据库和辅助文件，切回对应标签并恢复原包版本。从更早版本首次升级时，先查看下方相应迁移说明。
 
 **从 v0.12.0 升级到 v0.13.0**
@@ -485,4 +496,4 @@ python -m venv .venv
 
 [手册测试](tests/test_runbook.py) 验证五种指标的检索结果、服务隔离、段落排名、引用核对、异常处理和任务不变性。
 
-参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。早期的[单次报告记录](versions/014-inference/deepseek-sample.json)独立保留。当前版本见[验收记录](versions/018-release/verification.txt)和[批次报告](versions/018-release/RESULTS.md)。
+参考 [FastAPI 入门示例](https://github.com/fastapi/fastapi/blob/master/docs_src/first_steps/tutorial001.py) 和 [FastAPI 测试教程](https://fastapi.tiangolo.com/tutorial/testing/)。早期的[单次报告记录](versions/014-inference/deepseek-sample.json)独立保留。当前版本见[验收记录](versions/019-hybrid/verification.txt)和[批次报告](versions/019-hybrid/RESULTS.md)。
